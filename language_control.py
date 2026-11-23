@@ -15,7 +15,7 @@ class VoiceTranscriptionError(RuntimeError):
 
 class LanguageModel:
     def __init__(self) -> None:
-        api_key = os.getenv("KEY_VOICE")
+        api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError(
                 "GOOGLE_API_KEY is not set. Set it in the server's environment."
@@ -24,15 +24,16 @@ class LanguageModel:
             api_key=api_key,
             http_options=types.HttpOptions(api_version="v1beta"),
         )
-        self.model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     def transcribe_voice(self) -> str:
         recognizer = sr.Recognizer()
+        recognizer.pause_threshold = 0.6
         try:
             with sr.Microphone() as source:
                 print("Listening for your command...")
-                recognizer.adjust_for_ambient_noise(source, duration=0.5)
-                audio = recognizer.listen(source, timeout=5, phrase_time_limit=10)
+                recognizer.adjust_for_ambient_noise(source, duration=2)
+                audio = recognizer.listen(source, timeout=5, phrase_time_limit=20)
             transcript = recognizer.recognize_google(audio)
         except sr.WaitTimeoutError as exc:
             raise VoiceTranscriptionError("No speech detected within 5 seconds.") from exc
@@ -89,10 +90,12 @@ class LanguageModel:
 
 
 def language_():
-    classes = ["keys/fob","wallet","earbuds","remote","glasses","ID card"] #for testing only
+    classes = ["keys/fob","wallet","earbuds","remote","glasses","ID card", "phone", "person", "bottle"] #for testing only
     model = LanguageModel()
+    # Transcribe
     user_input = model.transcribe_voice()
-    print(user_input)
+
+    #Find and return item
     item = model.find_target(user_input,classes)
     if item in classes:
         print(f"item to find: {item}")
