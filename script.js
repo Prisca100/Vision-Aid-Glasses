@@ -19,6 +19,7 @@ const CLASS_NAMES = [
     'toothbrush'
 ];
 
+let CURRENT_TARGET_CLASS = -1;
 const video = document.getElementById('video');
 const canvas = document.getElementById('overlay');
 const ctx = canvas.getContext('2d');
@@ -147,6 +148,12 @@ function stopCamera() {
 
     video.pause();
     video.srcObject = null;
+    srcVideo.addEventListener("emptied", () => {
+    rightCtx.clearRect(0, 0, rightCanvas.width, rightCanvas.height);
+    });
+    srcVideo.addEventListener("pause", () => {
+        rightCtx.clearRect(0, 0, rightCanvas.width, rightCanvas.height);
+    });
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -175,14 +182,18 @@ async function detectObjects() {
         padY
     );
 
-    const targetClass = getTargetClass();
+    console.log("Target class", CURRENT_TARGET_CLASS)
     let filteredDetections;
-    if( targetClass === -1) {
+    if( CURRENT_TARGET_CLASS === -1) {
         filteredDetections = detections;
     }else {
         filteredDetections = detections.filter(
-            d => d.classId === targetClass
+            d => d.classId === CURRENT_TARGET_CLASS
         );
+    }
+    if (CURRENT_TARGET_CLASS !== -1 && filteredDetections.length > 0) {
+        playBeep();
+        // speak(`Found item: ${CLASS_NAMES[CURRENT_TARGET_CLASS]}`);
     }
     drawDetections(filteredDetections);
 }
@@ -275,6 +286,7 @@ function drawDetections(detections) {
     for (const d of detections) {
         const color = getClassColor(d.classId);
         ctx.strokeStyle = color;
+        ctx.lineWidth = 15;
         ctx.strokeRect(d.x, d.y, d.w, d.h);
 
         const label =
@@ -283,7 +295,7 @@ function drawDetections(detections) {
         const labelY = Math.max(20, d.y - 5);
 
         ctx.fillStyle = color;
-        ctx.fillText(label, d.x, labelY);
+        // ctx.fillText(label, d.x, labelY);
     }
 }
 
@@ -304,50 +316,78 @@ async function detectionLoop() {
     }
 }
 
-const objectInput = document.getElementById('object-input');
-function getTargetClass() {
-    const input = objectInput.value.trim().toLowerCase();
-
-    return CLASS_NAMES.findIndex(
-        name => name.toLowerCase() === input
-    );
+function speak(message) {
+    window.speechSynthesis.cancel(); // Stops any previous speech
+    const utterance = new SpeechSynthesisUtterance(message);
+    utterance.rate = 1.0; // Speed (0.1 to 10)
+    window.speechSynthesis.speak(utterance);
 }
 
-function getTargetClass() {
-    const input = objectInput.value.trim().toLowerCase();
 
+function playBeep() {
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const oscillator = audioCtx.createOscillator();
+    const gainNode = audioCtx.createGain();
+
+    oscillator.type = "sine";      // Smooth beep tone
+    oscillator.frequency.value = 580; // Pitch in Hz (580Hz = medium C5 note)
+    gainNode.gain.value = 0.2;     // Volume (0.0 to 1.0)
+
+    oscillator.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+
+    oscillator.start();
+    oscillator.stop(audioCtx.currentTime + 0.2); // Beep lasts 0.2 seconds
+}
+
+function speakAsync(message) {
+    return new Promise((resolve) => {
+        window.speechSynthesis.cancel(); // Stop any overlapping speech
+        const utterance = new SpeechSynthesisUtterance(message);
+        
+        // Resolve the promise only AFTER the voice finishes speaking
+        utterance.onend = () => resolve();
+        utterance.onerror = () => resolve(); // Prevents hanging if speech fails
+
+        window.speechSynthesis.speak(utterance);
+    });
+}
+
+const mic_btn = document.getElementById("mic")
+mic_btn.onclick = async function() {
+   try{
+        mic_btn.disabled = true;
+        mic_btn.textContent = 'Listening...';
+        // console.log("Listening for your command...")
+        await speakAsync("Watchu looking for?")
+        const resp = await fetch("http://127.0.0.1:8000/find", {method: "GET"})
+        const data = await resp.json()
+        // console.log(data)
+        CURRENT_TARGET_CLASS = getTargetClass(data.text)
+    }
+    catch(err){
+        speak("Sorry, I couldn't understand your command. Please try again.")
+        console.error("Error fetching data:", err);
+    }
+    finally {
+        mic_btn.disabled = false;
+        mic_btn.textContent = 'Voice Find';
+    }
+}
+
+
+function getTargetClass(text) {
     const aliases = {
         'phone': 'cell phone',
         'mobile': 'cell phone',
         'mobile phone': 'cell phone'
     };
 
-    const target = aliases[input] || input;
+    const target = aliases[text] || text;
 
     return CLASS_NAMES.findIndex(
         name => name.toLowerCase() === target
     );
 }
-
-
-
-// function drawBoundingBoxes() {
-//     ctx.clearRect(
-//         0, 0, canvas.width, canvas.height
-//     );
-
-//     const x = canvas.width * 0.25;
-//     const y = canvas.height * 0.25;
-//     const w = canvas.width * 0.5;
-//     const h = canvas.height * 0.5;
-
-//     ctx.strokeStyle = 'red';
-//     ctx.lineWidth = 4;
-//     ctx.strokeRect(x, y, w, h);
-
-//     ctx.fillStyle = 'red';
-//     ctx.font = '20px Arial';
-//     ctx.fillText('Detected Object', x, y > 30 ? y - 10 : y + 30); 
-// }
 
 loadModel();

@@ -24,7 +24,7 @@ class LanguageModel:
             api_key=api_key,
             http_options=types.HttpOptions(api_version="v1beta"),
         )
-        self.model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     def transcribe_voice(self) -> str:
         recognizer = sr.Recognizer()
@@ -34,8 +34,8 @@ class LanguageModel:
                 print("Calibrating microphone; please stay quiet...")
                 recognizer.adjust_for_ambient_noise(source, duration=2)
                 print("Listening for your command...")
-                audio = recognizer.listen(source, timeout=5, phrase_time_limit=10)
-            print("Transcribing...")
+                recognizer.adjust_for_ambient_noise(source, duration=2)
+                audio = recognizer.listen(source, timeout=5, phrase_time_limit=20)
             transcript = recognizer.recognize_google(audio)
         except sr.WaitTimeoutError as exc:
             raise VoiceTranscriptionError("No speech detected within 5 seconds.") from exc
@@ -91,17 +91,20 @@ class LanguageModel:
         return target_class
 
 
-def main():
-    classes = ["keys/fob","wallet","earbuds","remote","glasses","ID card","phone","bottle","person"] #for testing only
+def language_():
+    classes = ["keys/fob","wallet","earbuds","remote","glasses","ID card", "phone", "person", "bottle"] #for testing only
     model = LanguageModel()
+    # Transcribe
     user_input = model.transcribe_voice()
-    print(user_input)
+
+    #Find and return item
     item = model.find_target(user_input,classes)
     if item in classes:
         print(f"item to find: {item}")
+        return item
     else:
         print("No valid item found in the request, this model is currently trained to recognize only the following classes: " + str(classes))
-
+        return None
 
 if __name__ == "__main__":
-    main()
+    language_()

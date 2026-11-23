@@ -5,91 +5,117 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Simple Object Detection</title>
     <style>
-        body{
-            margin:0;
-            background-color: #111;
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: #000;
             color: white;
             font-family: Arial, sans-serif;
             text-align: center;
+            overflow: hidden; /* Prevents scrollbars in headset mode */
         }
-        #camera-feed-container{
+
+        /* Floating HUD controls that can hide once started */
+        #controls {
+            position: fixed;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 100;
+            background: rgba(17, 17, 17, 0.8);
+            padding: 8px 16px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        button {
+            padding: 10px 18px;
+            font-size: 14px;
+            cursor: pointer;
+            border: none;
+            border-radius: 6px;
+            background: #007bff;
+            color: white;
+        }
+        #status { font-size: 13px; color: #ccc; }
+
+        /* Fullscreen Side-by-Side Split Container */
+        #stereo-wrapper {
+            display: flex;
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+        }
+
+        /* Each eye gets exactly 50% of the screen width */
+        .eye-box {
             position: relative;
-            width:  100%;
-            max-width: 640px;
-            margin: auto;
+            width: 50vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
         }
-        video{
+
+        /* Left Eye: your original video + overlay stack */
+        #camera-feed-container {
+            position: relative;
+            width: 100%;
+            max-width: 100%;
+        }
+        #video {
             display: block;
             width: 100%;
             height: auto;
         }
-        canvas {
+        #overlay {
             position: absolute;
             top: 0;
             left: 0;
             width: 100%;
             height: 100%;
-            pointer-events:none;
-        }
-        button{
-            margin: 20px;
-            padding: 12px 24px;
-            font-size: 16px;
+            pointer-events: none;
         }
 
-        .object-input-container {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-direction: column;
-            gap: 8px;
-            margin: 15px auto;
+        /* Right Eye: mirrored canvas matching the Left Eye's exact dimensions */
+        #right-eye {
             width: 100%;
-            max-width: 400px;
+            height: auto;
+            display: block;
         }
-
-        .object-input-container label {
-            color: white;
-            font-size: 16px;
-            font-weight: bold;
-        }
-
-        .object-input-container input {
-            padding: 12px;
-            font-size: 16px;
-            color: #222;
-            background: white;
-            border: 2px solid #555;
-            border-radius: 6px;
-            outline: none;
-        }
-
-        .object-input-container input:focus {
-            border-color: #007bff;
-        }
-
     </style>
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
 </head>
 <body>
-    <h1>Simple Object Detection</h1>
-    <div class="object-input-container">
-        <label for="object-input">Enter the item you wish to find</label>
-        <input
-            type="text"
-            id="object-input"
-            placeholder="e.g. phone, person, bottle"
-        />
-    </div>
-    <button id="start-button">Find Item</button>
-    
+    <body>
+        <div>
+            <div class="header">
+                <h1>Simple Object Detection</h1>
+            </div>
+            <div id="controls">
+                <button id="mic">Voice Find</button>
+                <button id="start-button">Start Camera</button>
+                <button id="fullscreen-btn">Fullscreen VR</button>
+                <p id="status">Camera Not Started</p>
+            </div>
 
-    <div id="camera-feed-container">
-        <video id="video" autoplay playsinline></video>
-        <canvas id="overlay"></canvas>
-    </div>
+            <div id="stereo-wrapper">
+                <!-- LEFT EYE (Your original container + IDs) -->
+                <div class="eye-box">
+                    <div id="camera-feed-container">
+                        <video id="video" autoplay playsinline></video>
+                        <canvas id="overlay"></canvas>
+                    </div>
+                </div>
 
-    <p id = "status" >Camera Not Started</p>
+                <!-- RIGHT EYE (Live composite of video + overlay) -->
+                <div class="eye-box">
+                    <canvas id="right-eye"></canvas>
+                </div>
+            </div>
+        </div>
     <script src="./script.js"></script> 
+    <script src="./screenControls.js"></script>
 </body>
 </html>
