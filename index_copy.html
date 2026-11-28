@@ -86,6 +86,8 @@
             transition: opacity 0.35s ease, transform 0.35s ease;
         }
 
+        body.headset-mode #controls { opacity: 0.25; } /* Dim HUD in headset */
+
         /* Auto-hide HUD when user taps screen in VR mode */
         body.hud-hidden #controls {
             opacity: 0;
@@ -246,7 +248,10 @@
             }
         }
     </style>
-    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+    <!-- Pinned so that a new release can't break the app. If you change the version, update the integrity hash too. -->
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"
+            integrity="sha384-Gcu8U60SCeoyIiwfPwFy+eRexUuRRE9UYEXcm6vLDFVkGxcB1kk/gTv9FKTgoA6h"
+            crossorigin="anonymous"></script>
 </head>
 <body>
     <!-- Portrait Orientation Helper -->
@@ -262,7 +267,7 @@
     <!-- Top Minimal Status Pill -->
     <div class="top-hud">
         <span class="status-dot" id="status-dot"></span>
-        <p id="status">Camera Not Started</p>
+        <p id="status" role="status">Camera Not Started</p>
     </div>
 
     <!-- Main Stereoscopic Viewport -->
@@ -310,9 +315,13 @@
         videoEl.addEventListener('playing', () => {
             statusDot.classList.add('active');
         });
+        videoEl.addEventListener('emptied', () => {
+            statusDot.classList.remove('active');
+        });
     </script>
 
     <script src="./script.js"></script>
+    <script src="./voiceControls.js"></script>
     <script src="./screenControls.js"></script>
 </body>
 </html>  

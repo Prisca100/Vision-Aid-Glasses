@@ -14,6 +14,16 @@
             overflow: hidden; /* Prevents scrollbars in headset mode */
         }
 
+        /* The title is only for screen readers. On screen it was hidden behind the
+           controls and pushed the camera view down, cutting off the bottom. */
+        .header {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
+
         /* Floating HUD controls that can hide once started */
         #controls {
             position: fixed;
@@ -38,6 +48,7 @@
             color: white;
         }
         #status { font-size: 13px; color: #ccc; }
+        body.headset-mode #controls { opacity: 0.25; } /* Dim HUD in headset */
 
         /* Fullscreen Side-by-Side Split Container */
         #stereo-wrapper {
@@ -85,10 +96,12 @@
             display: block;
         }
     </style>
-    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+    <!-- Pinned so that a new release can't break the app. If you change the version, update the integrity hash too. -->
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"
+            integrity="sha384-Gcu8U60SCeoyIiwfPwFy+eRexUuRRE9UYEXcm6vLDFVkGxcB1kk/gTv9FKTgoA6h"
+            crossorigin="anonymous"></script>
 </head>
 <body>
-    <body>
         <div>
             <div class="header">
                 <h1>Simple Object Detection</h1>
@@ -97,14 +110,14 @@
                 <button id="mic">Voice Find</button>
                 <button id="start-button">Start Camera</button>
                 <button id="fullscreen-btn">Fullscreen VR</button>
-                <p id="status">Camera Not Started</p>
+                <p id="status" role="status">Camera Not Started</p>
             </div>
 
-            <div id="stereo-wrapper">
+            <div id="stereo-wrapper" data-tap-to-talk>
                 <!-- LEFT EYE (Your original container + IDs) -->
                 <div class="eye-box">
                     <div id="camera-feed-container">
-                        <video id="video" autoplay playsinline></video>
+                        <video id="video" autoplay playsinline muted></video>
                         <canvas id="overlay"></canvas>
                     </div>
                 </div>
@@ -115,7 +128,8 @@
                 </div>
             </div>
         </div>
-    <script src="./script.js"></script> 
+    <script src="./script.js"></script>
+    <script src="./voiceControls.js"></script>
     <script src="./screenControls.js"></script>
 </body>
 </html>

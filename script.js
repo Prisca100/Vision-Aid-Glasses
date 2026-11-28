@@ -1,34 +1,145 @@
-const CLASS_NAMES = [
-    'person', 'bicycle', 'car', 'motorcycle', 'airplane',
-    'bus', 'train', 'truck', 'boat', 'traffic light',
-    'fire hydrant', 'stop sign', 'parking meter', 'bench',
-    'bird', 'cat', 'dog', 'horse', 'sheep', 'cow',
-    'elephant', 'bear', 'zebra', 'giraffe', 'backpack',
-    'umbrella', 'handbag', 'tie', 'suitcase', 'frisbee',
-    'skis', 'snowboard', 'sports ball', 'kite',
-    'baseball bat', 'baseball glove', 'skateboard',
-    'surfboard', 'tennis racket', 'bottle', 'wine glass',
-    'cup', 'fork', 'knife', 'spoon', 'bowl', 'banana',
-    'apple', 'sandwich', 'orange', 'broccoli', 'carrot',
-    'hot dog', 'pizza', 'donut', 'cake', 'chair',
-    'couch', 'potted plant', 'bed', 'dining table',
-    'toilet', 'tv', 'laptop', 'mouse', 'remote',
-    'keyboard', 'cell phone', 'microwave', 'oven',
-    'toaster', 'sink', 'refrigerator', 'book', 'clock',
-    'vase', 'scissors', 'teddy bear', 'hair drier',
-    'toothbrush'
-];
+// Camera, object detection and audio feedback.
+// voiceControls.js and screenControls.js load after this file and use the
+// variables and functions defined here.
 
+const CONF_THRESHOLD = 0.4;
+const IOU_THRESHOLD = 0.45;
+const DETECTION_INTERVAL_MS = 100;
+const MAX_ERRORS_IN_A_ROW = 5;
+
+// Beeps speed up as the target gets closer to the centre of the view.
+const BEEP_INTERVAL_CENTRE_MS = 250;
+const BEEP_INTERVAL_EDGE_MS = 900;
+
+// How long the target must be out of view before "Found ..." is said again.
+const LOST_AFTER_MS = 3000;
+
+// Both come from model.json, which export_module.py writes with the model.
+let CLASS_NAMES = [];
+let SIZE = 320;
+
+// Index into CLASS_NAMES, or -1 to show every object.
 let CURRENT_TARGET_CLASS = -1;
+
+// True while a voice command is in progress. Beeps and "Found ..." wait for it
+// so that they don't talk over the user.
+let voiceBusy = false;
+
 const video = document.getElementById('video');
 const canvas = document.getElementById('overlay');
 const ctx = canvas.getContext('2d');
 const status = document.getElementById('status');
 
-let stream = null;
-
 const button = document.getElementById('start-button');
+const START_LABEL = button.textContent.trim();
+
+const inputCanvas = document.createElement('canvas');
+const inputCtx = inputCanvas.getContext('2d', {
+    willReadFrequently: true
+});
+
+let stream = null;
+let session = null;
+let modelError = null;
+
+
+// ---------- Status and buttons ----------
+
+function showStatus() {
+    if (modelError) {
+        status.textContent = 'Error loading model: ' + modelError.message;
+    } else if (!session) {
+        status.textContent = stream
+            ? 'Camera running, loading YOLO model...'
+            : 'Loading YOLO model...';
+    } else if (!stream) {
+        status.textContent = 'Camera Not Started';
+    } else if (CURRENT_TARGET_CLASS !== -1) {
+        status.textContent = 'Looking for: ' + CLASS_NAMES[CURRENT_TARGET_CLASS];
+    } else {
+        status.textContent = 'Camera Running';
+    }
+}
+
+// Changes a button's text without removing its icon, if it has one.
+function setButtonLabel(btn, text) {
+    const label = [...btn.childNodes].find(
+        node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()
+    );
+
+    if (label) {
+        label.textContent = text;
+    } else {
+        btn.append(text);
+    }
+}
+
+
+// ---------- Model ----------
+
+async function loadModel() {
+    showStatus();
+    try {
+        if (typeof ort === 'undefined') {
+            throw new Error('ONNX Runtime did not load. Check your internet connection.');
+        }
+
+        const response = await fetch('./model.json');
+        if (!response.ok) {
+            throw new Error(`could not load model.json (${response.status})`);
+        }
+        const modelInfo = await response.json();
+
+        SIZE = modelInfo.inputSize;
+        CLASS_NAMES = modelInfo.classes;
+        inputCanvas.width = SIZE;
+        inputCanvas.height = SIZE;
+
+        // Run the model in a worker. On the main thread, each detection would
+        // freeze the right-eye view while the left eye kept moving.
+        ort.env.wasm.proxy = true;
+
+        const newSession = await ort.InferenceSession.create(
+            './' + modelInfo.file,
+            {
+                executionProviders: ['wasm'],
+            }
+        );
+        await checkModel(newSession);
+        session = newSession;
+    } catch (error) {
+        console.error('Error loading model:', error);
+        modelError = error;
+    }
+
+    showStatus();
+    startDetection(); // In case the camera was started first.
+}
+
+// Runs the model once on a blank image. This catches a model that doesn't match
+// model.json, which would otherwise give objects the wrong names. It also makes
+// the first real detection faster.
+async function checkModel(newSession) {
+    const blank = new ort.Tensor(
+        'float32', new Float32Array(3 * SIZE * SIZE), [1, 3, SIZE, SIZE]
+    );
+    const results = await newSession.run({ [newSession.inputNames[0]]: blank });
+    const { dims } = results[newSession.outputNames[0]];
+
+    // Expected output: [1, 4 box values + one score per class, boxes]
+    if (dims.length !== 3 || dims[1] !== CLASS_NAMES.length + 4) {
+        throw new Error(
+            `the model output [${dims}] doesn't match the ` +
+            `${CLASS_NAMES.length} classes in model.json`
+        );
+    }
+}
+
+
+// ---------- Camera ----------
+
 button.onclick = async function () {
+    unlockAudio();
     if (stream) {
         stopCamera();
     } else {
@@ -36,180 +147,236 @@ button.onclick = async function () {
     }
 };
 
-const SIZE = 320;
-const inputCanvas = document.createElement('canvas');
-inputCanvas.width = SIZE;
-inputCanvas.height = SIZE;
-const inputCtx = inputCanvas.getContext('2d', {
-    willReadFrequently: true
+async function startCamera() {
+    button.disabled = true;
+    try {
+        if (!navigator.mediaDevices) {
+            throw new Error('the page must be opened with https:// or on localhost');
+        }
+
+        // 4:3 fills more of each eye than 16:9. The browser's default of
+        // 640x480 looks blurry in a headset.
+        stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+                facingMode: 'environment',
+                width: { ideal: 1280 },
+                height: { ideal: 960 },
+            }
+        });
+
+        // Without this, losing the camera would leave the last frame on screen
+        // as if it were live.
+        stream.getVideoTracks()[0].addEventListener('ended', () => {
+            stopCamera();
+            status.textContent = 'Camera disconnected';
+            speak('The camera stopped.');
+        });
+
+        video.srcObject = stream;
+        await video.play();
+
+        resizeOverlay();
+        setButtonLabel(button, 'Stop Camera');
+        showStatus();
+        keepScreenOn();
+        startDetection();
+    } catch (error) {
+        console.error('Camera error:', error);
+        stopCamera();
+        status.textContent = error.name === 'NotAllowedError'
+            ? 'Camera error: please allow camera access'
+            : 'Camera error: ' + error.message;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function stopCamera() {
+    stopDetection();
+    if (stream) {
+        // Calling stop() ourselves does not fire the 'ended' event.
+        stream.getTracks().forEach(track => track.stop());
+        stream = null;
+    }
+
+    video.pause();
+    video.srcObject = null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    allowScreenOff();
+
+    setButtonLabel(button, START_LABEL);
+    showStatus();
+}
+
+// The overlay must match the video's size or the boxes are drawn in the wrong
+// place. The size changes when a phone is turned, as it is in headset mode.
+function resizeOverlay() {
+    if (
+        canvas.width !== video.videoWidth ||
+        canvas.height !== video.videoHeight
+    ) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+    }
+}
+video.addEventListener('resize', resizeOverlay);
+
+
+// ---------- Keeping the screen on ----------
+
+// Nobody touches the screen of a phone in a headset, so it would turn off.
+let wakeLock = null;
+
+async function keepScreenOn() {
+    if (!navigator.wakeLock || wakeLock) return;
+    try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (!stream || wakeLock) {
+            lock.release();
+            return;
+        }
+        wakeLock = lock;
+        lock.addEventListener('release', () => {
+            if (wakeLock === lock) wakeLock = null;
+        });
+    } catch (error) {
+        console.warn('Could not keep the screen on:', error);
+    }
+}
+
+function allowScreenOff() {
+    if (wakeLock) wakeLock.release();
+    wakeLock = null;
+}
+
+// Switching apps releases the wake lock and can pause the video.
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && stream) {
+        keepScreenOn();
+        video.play().catch(error => console.warn('Could not resume video:', error));
+    }
 });
 
-function preprocessFrame(){
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    const scale = Math.min(SIZE / vw, SIZE / vh);
-    const w = Math.round(vw * scale);
-    const h = Math.round(vh * scale);
+
+// ---------- Detection ----------
+
+// Changing this number tells the running loop to stop.
+let detectionId = 0;
+let lastLoop = Promise.resolve();
+
+function startDetection() {
+    if (!session || !stream) return;
+    const id = ++detectionId;
+    // Wait for the previous loop to end: the model can only run once at a time.
+    lastLoop = lastLoop.then(() => detectionLoop(id));
+}
+
+function stopDetection() {
+    detectionId++;
+}
+
+async function detectionLoop(id) {
+    let errorsInARow = 0;
+
+    while (id === detectionId) {
+        const startedAt = performance.now();
+        try {
+            await detectObjects(id);
+            errorsInARow = 0;
+        } catch (error) {
+            // One bad frame shouldn't end detection, but repeated errors should.
+            console.error('Detection error:', error);
+            errorsInARow++;
+            if (errorsInARow >= MAX_ERRORS_IN_A_ROW && id === detectionId) {
+                stopDetection();
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                status.textContent = 'Detection error: ' + error.message;
+                speak('Object detection stopped. Please restart the camera.');
+            }
+        }
+
+        // Always wait a little so the browser can update the interface.
+        const elapsed = performance.now() - startedAt;
+        await new Promise(resolve =>
+            setTimeout(resolve, Math.max(10, DETECTION_INTERVAL_MS - elapsed))
+        );
+    }
+}
+
+async function detectObjects(id) {
+    const frame = preprocessFrame();
+    if (!frame) return;
+
+    const results = await session.run({
+        [session.inputNames[0]]: frame.tensor
+    });
+
+    // Drop the result if the camera was stopped or turned in the meantime.
+    if (
+        id !== detectionId ||
+        frame.width !== video.videoWidth ||
+        frame.height !== video.videoHeight
+    ) {
+        return;
+    }
+
+    let detections = processOutput(results[session.outputNames[0]], frame);
+    if (CURRENT_TARGET_CLASS !== -1) {
+        detections = detections.filter(
+            d => d.classId === CURRENT_TARGET_CLASS
+        );
+        guideToTarget(detections);
+    }
+    drawDetections(detections);
+}
+
+function preprocessFrame() {
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!width || !height) return null; // No video frame yet.
+
+    const scale = Math.min(SIZE / width, SIZE / height);
+    const w = Math.round(width * scale);
+    const h = Math.round(height * scale);
     const padX = Math.floor((SIZE - w) / 2);
     const padY = Math.floor((SIZE - h) / 2);
 
     inputCtx.fillStyle = 'rgb(114, 114, 114)';
-    inputCtx.fillRect(0, 0, SIZE, SIZE);    
+    inputCtx.fillRect(0, 0, SIZE, SIZE);
     inputCtx.drawImage(video, padX, padY, w, h);
 
-    const pixels = inputCtx.getImageData(
-        0, 0, SIZE, SIZE
-    ).data;
-
-    const data = new Float32Array(3 * SIZE * SIZE);
+    const pixels = inputCtx.getImageData(0, 0, SIZE, SIZE).data;
     const area = SIZE * SIZE;
+    // This needs a new array each time: the worker takes ownership of it.
+    const data = new Float32Array(3 * area);
     for (let i = 0; i < area; i++) {
         data[i] = pixels[i * 4] / 255;
         data[area + i] = pixels[i * 4 + 1] / 255;
         data[2 * area + i] = pixels[i * 4 + 2] / 255;
-}
-return {
-    tensor: new ort.Tensor(
-        'float32', data, [1, 3, SIZE, SIZE]
-        ),
+    }
+
+    return {
+        tensor: new ort.Tensor('float32', data, [1, 3, SIZE, SIZE]),
+        width,
+        height,
         scale,
         padX,
         padY
     };
 }
 
-let session = null;
-async function loadModel() {
-    try {
-        status.textContent = 'Loading YOLO Model...';
-        session = await ort.InferenceSession.create(
-        './yolo11n.onnx',
-        {
-            executionProviders: ['wasm'],
-        });
-        console.log('Model Ready');
-        console.log('Inputs:', session.inputNames);
-        console.log('Outputs:', session.outputNames);
-
-        status.textContent = 'YOLO model ready';
-        } catch (error) {
-            console.error('Error loading model:', error);
-            status.textContent = 'Error loading model: ' + error.message;
-        }
-}
-
-async function startCamera() {
-    button.disabled = true;
-    try {
-        stream  = await navigator.mediaDevices.getUserMedia({
-            audio:false,
-            video:{
-                facingMode: 'environment',
-            }
-        });
-
-        video.srcObject = stream;
-        await video.play();
-
-
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-
-        status.textContent = 'Camera Running';
-        button.textContent = 'Stop Camera';
-        if (session) {
-            detecting = true;
-            detectionLoop();
-        } else {
-            status.textContent = 'Camera running, YOLO not loaded';
-            
-        }
-
-    }catch(error){
-            if (stream) {
-                stream.getTracks().forEach(track => track.stop());
-                stream = null;
-            }
-            video.srcObject = null;
-            status.textContent = 'Camera error: ' + error.message;
-            button.textContent = 'Find item';
-        } finally {
-            button.disabled = false;
-        }
-}
-
-
-function stopCamera() {
-    detecting = false;
-    if (stream) {
-            stream.getTracks().forEach(track => track.stop());
-            stream = null;
-        }
-
-    video.pause();
-    video.srcObject = null;
-    srcVideo.addEventListener("emptied", () => {
-    rightCtx.clearRect(0, 0, rightCanvas.width, rightCanvas.height);
-    });
-    srcVideo.addEventListener("pause", () => {
-        rightCtx.clearRect(0, 0, rightCanvas.width, rightCanvas.height);
-    });
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    status.textContent = 'Camera Not Started';
-    button.textContent = 'Find item';
-}
-
-async function detectObjects() {
-    if (!session || !stream) {
-        return;
-    }
-
-    const { tensor, scale, padX, padY } =
-        preprocessFrame();
-
-    const results = await session.run({
-        [session.inputNames[0]]: tensor
-    });
-
-    const output = results[session.outputNames[0]];
-
-    const detections = processOutput(
-        output.data,
-        scale,
-        padX,
-        padY
-    );
-
-    console.log("Target class", CURRENT_TARGET_CLASS)
-    let filteredDetections;
-    if( CURRENT_TARGET_CLASS === -1) {
-        filteredDetections = detections;
-    }else {
-        filteredDetections = detections.filter(
-            d => d.classId === CURRENT_TARGET_CLASS
-        );
-    }
-    if (CURRENT_TARGET_CLASS !== -1 && filteredDetections.length > 0) {
-        playBeep();
-        // speak(`Found item: ${CLASS_NAMES[CURRENT_TARGET_CLASS]}`);
-    }
-    drawDetections(filteredDetections);
-}
-
-const CONF_THRESHOLD = 0.4;
-const IOU_THRESHOLD = 0.45;
-
-function processOutput(data, scale, padX, padY) {
-    const count = 2100;
+function processOutput(output, { scale, padX, padY }) {
+    const { data, dims } = output;
+    const classCount = dims[1] - 4;
+    const count = dims[2];
     const detections = [];
 
     for (let i = 0; i < count; i++) {
         let score = 0;
         let classId = 0;
 
-        for (let c = 0; c < 80; c++) {
+        for (let c = 0; c < classCount; c++) {
             const confidence = data[(c + 4) * count + i];
 
             if (confidence > score) {
@@ -225,12 +392,9 @@ function processOutput(data, scale, padX, padY) {
         const w = data[2 * count + i];
         const h = data[3 * count + i];
 
-        const x = (cx - w / 2 - padX) / scale;
-        const y = (cy - h / 2 - padY) / scale;
-
         detections.push({
-            x,
-            y,
+            x: (cx - w / 2 - padX) / scale,
+            y: (cy - h / 2 - padY) / scale,
             w: w / scale,
             h: h / scale,
             score,
@@ -277,117 +441,167 @@ function getClassColor(classId) {
     const hue = (classId * 137.508) % 360;
     return `hsl(${hue}, 100%, 50%)`;
 }
+
 function drawDetections(detections) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    ctx.lineWidth = 3;
-    ctx.font = '18px Arial';
+    // 15 px on a 640 px wide video, and the same thickness on screen at any
+    // other camera resolution.
+    ctx.lineWidth = Math.max(canvas.width, canvas.height) * 15 / 640;
 
     for (const d of detections) {
-        const color = getClassColor(d.classId);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 15;
+        ctx.strokeStyle = getClassColor(d.classId);
         ctx.strokeRect(d.x, d.y, d.w, d.h);
-
-        const label =
-        `${CLASS_NAMES[d.classId]}: ${(d.score * 100).toFixed(1)}%`;
-
-        const labelY = Math.max(20, d.y - 5);
-
-        ctx.fillStyle = color;
-        // ctx.fillText(label, d.x, labelY);
     }
 }
 
 
-let detecting = false;
-async function detectionLoop() {
-    while (detecting && stream) {
-        try {
-            await detectObjects();
-        } catch (error) {
-            console.error('Detection error:', error);
-            status.textContent = 'Detection error: ' + error.message;
-            detecting = false;
+// ---------- Guiding the user to the target ----------
+
+let lastSeenAt = -Infinity;
+let lastBeepAt = -Infinity;
+
+function setTarget(classId) {
+    CURRENT_TARGET_CLASS = classId;
+    lastSeenAt = -Infinity;
+    lastBeepAt = -Infinity;
+    showStatus();
+}
+
+// Where a detection is across the view: -1 = left edge, 0 = centre, 1 = right edge.
+function horizontalOffset(detection, frameWidth) {
+    const centre = (detection.x + detection.w / 2) / frameWidth;
+    return Math.min(1, Math.max(-1, centre * 2 - 1));
+}
+
+function describeDirection(offset) {
+    if (offset < -1 / 3) return 'on your left';
+    if (offset > 1 / 3) return 'on your right';
+    return 'ahead of you';
+}
+
+function beepInterval(offset) {
+    return BEEP_INTERVAL_CENTRE_MS +
+        Math.abs(offset) * (BEEP_INTERVAL_EDGE_MS - BEEP_INTERVAL_CENTRE_MS);
+}
+
+// Says "Found ..." when the target comes into view, then beeps from its
+// direction, faster the closer it is to the centre.
+function guideToTarget(detections) {
+    if (detections.length === 0 || voiceBusy) return;
+
+    // If there are several, guide the user to the most central one.
+    const offset = detections
+        .map(d => horizontalOffset(d, canvas.width))
+        .reduce((a, b) => Math.abs(b) < Math.abs(a) ? b : a);
+    const now = performance.now();
+
+    if (now - lastSeenAt > LOST_AFTER_MS) {
+        speak(`Found ${CLASS_NAMES[CURRENT_TARGET_CLASS]}, ${describeDirection(offset)}`);
+    }
+    lastSeenAt = now;
+
+    if (now - lastBeepAt >= beepInterval(offset)) {
+        lastBeepAt = now;
+        playBeep(offset);
+    }
+}
+
+
+// ---------- Sound ----------
+
+// All beeps share one AudioContext. Browsers limit how many can be open.
+let audioCtx = null;
+
+function getAudioContext() {
+    if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state !== 'running') {
+        audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+}
+
+// Browsers block sound until the user taps something, so the buttons call this.
+function unlockAudio() {
+    try {
+        getAudioContext();
+    } catch (error) {
+        console.warn('Sound is not available:', error);
+    }
+}
+
+// direction: -1 = left ear, 0 = both ears, 1 = right ear.
+function playBeep(direction = 0) {
+    try {
+        const audio = getAudioContext();
+        if (audio.state !== 'running') return;
+
+        const oscillator = audio.createOscillator();
+        const gainNode = audio.createGain();
+        const start = audio.currentTime;
+        const end = start + 0.12;
+
+        oscillator.type = 'sine';         // Smooth beep tone
+        oscillator.frequency.value = 580; // Pitch in Hz
+
+        // Fade in and out quickly, as a sudden start or stop makes a click.
+        gainNode.gain.setValueAtTime(0, start);
+        gainNode.gain.linearRampToValueAtTime(0.2, start + 0.01);
+        gainNode.gain.setValueAtTime(0.2, end - 0.01);
+        gainNode.gain.linearRampToValueAtTime(0, end);
+
+        oscillator.connect(gainNode);
+        if (audio.createStereoPanner) {
+            const panner = audio.createStereoPanner();
+            panner.pan.value = direction;
+            gainNode.connect(panner);
+            panner.connect(audio.destination);
+        } else {
+            gainNode.connect(audio.destination);
         }
 
-        // Allow the browser to update the interface.
-        await new Promise(resolve => setTimeout(resolve, 100));
+        oscillator.start(start);
+        oscillator.stop(end);
+    } catch (error) {
+        // A sound problem must never stop detection.
+        console.warn('Could not play beep:', error);
     }
 }
 
 function speak(message) {
-    window.speechSynthesis.cancel(); // Stops any previous speech
-    const utterance = new SpeechSynthesisUtterance(message);
-    utterance.rate = 1.0; // Speed (0.1 to 10)
-    window.speechSynthesis.speak(utterance);
+    speakAsync(message);
 }
 
+// Kept in a variable because Chrome can otherwise delete the utterance before
+// it finishes, and then 'onend' never fires.
+let currentUtterance = null;
 
-function playBeep() {
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const oscillator = audioCtx.createOscillator();
-    const gainNode = audioCtx.createGain();
-
-    oscillator.type = "sine";      // Smooth beep tone
-    oscillator.frequency.value = 580; // Pitch in Hz (580Hz = medium C5 note)
-    gainNode.gain.value = 0.2;     // Volume (0.0 to 1.0)
-
-    oscillator.connect(gainNode);
-    gainNode.connect(audioCtx.destination);
-
-    oscillator.start();
-    oscillator.stop(audioCtx.currentTime + 0.2); // Beep lasts 0.2 seconds
-}
-
+// Resolves once the message has been spoken.
 function speakAsync(message) {
     return new Promise((resolve) => {
+        if (!window.speechSynthesis) {
+            resolve();
+            return;
+        }
+
         window.speechSynthesis.cancel(); // Stop any overlapping speech
         const utterance = new SpeechSynthesisUtterance(message);
-        
-        // Resolve the promise only AFTER the voice finishes speaking
-        utterance.onend = () => resolve();
-        utterance.onerror = () => resolve(); // Prevents hanging if speech fails
+        currentUtterance = utterance;
+
+        // Some devices never report the end of speech. Without a time limit,
+        // the Voice Find button would stay disabled.
+        const timer = setTimeout(resolve, 2000 + message.length * 100);
+        const done = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        utterance.onend = done;
+        utterance.onerror = done;
 
         window.speechSynthesis.speak(utterance);
     });
-}
-
-const mic_btn = document.getElementById("mic")
-mic_btn.onclick = async function() {
-   try{
-        mic_btn.disabled = true;
-        mic_btn.textContent = 'Listening...';
-        // console.log("Listening for your command...")
-        await speakAsync("Watchu looking for?")
-        const resp = await fetch("http://127.0.0.1:8000/find", {method: "GET"})
-        const data = await resp.json()
-        // console.log(data)
-        CURRENT_TARGET_CLASS = getTargetClass(data.text)
-    }
-    catch(err){
-        speak("Sorry, I couldn't understand your command. Please try again.")
-        console.error("Error fetching data:", err);
-    }
-    finally {
-        mic_btn.disabled = false;
-        mic_btn.textContent = 'Voice Find';
-    }
-}
-
-
-function getTargetClass(text) {
-    const aliases = {
-        'phone': 'cell phone',
-        'mobile': 'cell phone',
-        'mobile phone': 'cell phone'
-    };
-
-    const target = aliases[text] || text;
-
-    return CLASS_NAMES.findIndex(
-        name => name.toLowerCase() === target
-    );
 }
 
 loadModel();

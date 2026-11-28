@@ -1,33 +1,60 @@
+// Headset view: the right-eye copy of the camera, and fullscreen.
 
-const srcVideo = document.getElementById("video");
-const srcOverlay = document.getElementById("overlay");
+const stereoWrapper = document.getElementById("stereo-wrapper");
 const rightCanvas = document.getElementById("right-eye");
 const rightCtx = rightCanvas.getContext("2d");
 const fsBtn = document.getElementById("fullscreen-btn");
 
 // Enter fullscreen & lock landscape when clicked
 fsBtn.addEventListener("click", async () => {
+    unlockAudio();
+    document.body.classList.add("headset-mode"); // Dims the controls
+
     if (document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen().catch(() => {});
     }
     if (screen.orientation && screen.orientation.lock) {
         await screen.orientation.lock("landscape").catch(() => {});
     }
-    document.getElementById("controls").style.opacity = "0.25"; // Dim HUD in headset
+});
+
+// Bring the controls back after leaving fullscreen
+document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement) {
+        document.body.classList.remove("headset-mode");
+    }
+});
+
+// The buttons can't be reached once the phone is in a headset, so a tap anywhere
+// (such as a Cardboard headset's button) starts Voice Find. This only applies to
+// pages that have data-tap-to-talk on the stereo wrapper.
+stereoWrapper.addEventListener("click", () => {
+    if (
+        "tapToTalk" in stereoWrapper.dataset &&
+        document.body.classList.contains("headset-mode")
+    ) {
+        startVoiceFind();
+    }
 });
 
 // Copy video frame + ONNX bounding box overlay to the Right Eye every frame
+let rightEyeHasImage = false;
+
 function syncRightEye() {
-    if (srcVideo.videoWidth > 0 && srcVideo.videoHeight > 0) {
-        if (rightCanvas.width !== srcVideo.videoWidth || rightCanvas.height !== srcVideo.videoHeight) {
-            rightCanvas.width = srcVideo.videoWidth;
-            rightCanvas.height = srcVideo.videoHeight;
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+        if (rightCanvas.width !== video.videoWidth || rightCanvas.height !== video.videoHeight) {
+            rightCanvas.width = video.videoWidth;
+            rightCanvas.height = video.videoHeight;
         }
-        rightCtx.clearRect(0, 0, rightCanvas.width, rightCanvas.height);
         // 1. Draw camera frame
-        rightCtx.drawImage(srcVideo, 0, 0, rightCanvas.width, rightCanvas.height);
+        rightCtx.drawImage(video, 0, 0, rightCanvas.width, rightCanvas.height);
         // 2. Draw your ONNX detection boxes on top
-        rightCtx.drawImage(srcOverlay, 0, 0, rightCanvas.width, rightCanvas.height);
+        rightCtx.drawImage(canvas, 0, 0, rightCanvas.width, rightCanvas.height);
+        rightEyeHasImage = true;
+    } else if (rightEyeHasImage) {
+        // The camera stopped, so don't leave its last frame on screen
+        rightCtx.clearRect(0, 0, rightCanvas.width, rightCanvas.height);
+        rightEyeHasImage = false;
     }
     requestAnimationFrame(syncRightEye);
 }
