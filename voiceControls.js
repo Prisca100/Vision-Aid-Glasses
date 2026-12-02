@@ -187,6 +187,12 @@ async function postToServer(path, body = {}) {
 
 // Carries out a command and returns the reply to read out.
 async function runCommand(transcripts) {
+    // "Take me to the nearest grocery store" (navigation.js, if the page has it)
+    if (typeof handleNavigationCommand === 'function') {
+        const reply = await handleNavigationCommand(transcripts);
+        if (reply) return reply;
+    }
+
     const heard = removeFillerWords(transcripts[0]);
 
     if (SHOW_ALL_COMMANDS.has(heard)) {

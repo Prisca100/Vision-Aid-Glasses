@@ -59,6 +59,10 @@ function showStatus() {
     } else {
         status.textContent = 'Camera Running';
     }
+
+    // navigation.js adds where the user is going.
+    const going = typeof navigationStatus === 'function' ? navigationStatus() : '';
+    if (going) status.textContent += ' | ' + going;
 }
 
 // Changes a button's text without removing its icon, if it has one.

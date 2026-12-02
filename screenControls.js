@@ -3,6 +3,7 @@
 const stereoWrapper = document.getElementById("stereo-wrapper");
 const rightCanvas = document.getElementById("right-eye");
 const rightCtx = rightCanvas.getContext("2d");
+const navLayer = document.getElementById("nav-overlay");
 const fsBtn = document.getElementById("fullscreen-btn");
 
 // Enter fullscreen & lock landscape when clicked
@@ -50,6 +51,10 @@ function syncRightEye() {
         rightCtx.drawImage(video, 0, 0, rightCanvas.width, rightCanvas.height);
         // 2. Draw your ONNX detection boxes on top
         rightCtx.drawImage(canvas, 0, 0, rightCanvas.width, rightCanvas.height);
+        // 3. And the navigation arrow, if the page has one
+        if (navLayer && navLayer.width > 0 && navLayer.height > 0) {
+            rightCtx.drawImage(navLayer, 0, 0, rightCanvas.width, rightCanvas.height);
+        }
         rightEyeHasImage = true;
     } else if (rightEyeHasImage) {
         // The camera stopped, so don't leave its last frame on screen
