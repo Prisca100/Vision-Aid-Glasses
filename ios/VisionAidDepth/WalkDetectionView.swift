@@ -92,13 +92,14 @@ struct WalkDetectionView: View {
 
                 GeometryReader { proxy in
                     ForEach(depth.objectBoxes.indices, id: \.self) { index in
+                        let detection = depth.objectBoxes[index]
                         let box = boundingBoxFrame(
-                            depth.objectBoxes[index],
+                            detection.bounds,
                             imageSize: cameraImage.size,
                             viewSize: proxy.size
                         )
                         RoundedRectangle(cornerRadius: 4)
-                            .stroke(.cyan, lineWidth: 3)
+                            .stroke(classColor(for: detection.classIdentifier), lineWidth: 3)
                             .shadow(color: .black.opacity(0.8), radius: 2)
                             .frame(width: box.width, height: box.height)
                             .position(x: box.midX, y: box.midY)
@@ -172,6 +173,15 @@ struct WalkDetectionView: View {
         )
     }
 
+    private func classColor(for identifier: String) -> Color {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in identifier.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211
+        }
+        let hue = Double(hash % 360_000) / 360_000
+        return Color(hue: hue, saturation: 1, brightness: 1)
+    }
+
     private var musicControls: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Music")
@@ -210,6 +220,7 @@ struct WalkDetectionView: View {
         let status = depth.status
         let lowercased = status.lowercased()
         guard
+            !lowercased.contains("depth is unavailable in the center viewing area"),
             lowercased.contains("error") ||
             lowercased.contains("unavailable") ||
             lowercased.contains("missing") ||

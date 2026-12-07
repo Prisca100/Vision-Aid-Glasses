@@ -7,11 +7,16 @@ import SwiftUI
 import UIKit
 import Vision
 
+struct DetectedObjectBox {
+    let bounds: CGRect
+    let classIdentifier: String
+}
+
 @MainActor
 final class LiDARDepthModel: NSObject, ObservableObject {
     @Published private(set) var distance: Float?
     @Published private(set) var detectedObject: String?
-    @Published private(set) var objectBoxes: [CGRect] = []
+    @Published private(set) var objectBoxes: [DetectedObjectBox] = []
     @Published private(set) var cameraImage: UIImage?
     @Published private(set) var status = "Starting depth camera..."
 
@@ -216,7 +221,13 @@ final class LiDARDepthModel: NSObject, ObservableObject {
                         (left.labels.first?.confidence ?? 0) <
                             (right.labels.first?.confidence ?? 0)
                     }
-                let objectBoxes = detections.map(\.boundingBox)
+                let objectBoxes = detections.compactMap { observation -> DetectedObjectBox? in
+                    guard let label = observation.labels.first else { return nil }
+                    return DetectedObjectBox(
+                        bounds: observation.boundingBox,
+                        classIdentifier: label.identifier
+                    )
+                }
 
                 DispatchQueue.main.async {
                     self?.objectBoxes = objectBoxes

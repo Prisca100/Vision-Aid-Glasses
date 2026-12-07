@@ -128,8 +128,8 @@ The native projects use real depth frames when supported:
   cameras do not provide LiDAR depth. The camera view is duplicated side by
   side for a headset; it is not true stereoscopic depth. Compact surface-distance
   indicators stay at the top of each eye. Confident object detections are shown
-  as cyan outlines without class labels or confidence values. Music controls and
-  the safety note are in a sheet instead of covering the camera.
+  with class-specific outline colors, without class labels or confidence values.
+  Music controls and the safety note are in a sheet instead of covering the camera.
 - **Android:** `android/` uses the ARCore Depth API. Open the `android/` folder in
   Android Studio, allow Gradle sync, then run the `app` configuration on a
   device listed as supporting the ARCore Depth API. Some supported Android
