@@ -8,7 +8,7 @@ import UIKit
 import Vision
 
 @MainActor
-final class LiDARDepthModel: ObservableObject {
+final class LiDARDepthModel: NSObject, ObservableObject {
     @Published private(set) var distance: Float?
     @Published private(set) var detectedObject: String?
     @Published private(set) var status = "Starting depth camera..."
@@ -99,7 +99,7 @@ final class LiDARDepthModel: ObservableObject {
 
         for y in stride(from: startY, to: endY, by: 2) {
             for x in stride(from: startX, to: endX, by: 2) {
-                if let confidenceMap, let confidenceBase {
+                if let confidenceBase {
                     let confidenceX = x * confidenceWidth / width
                     let confidenceY = y * confidenceHeight / height
                     let row = confidenceBase.advanced(by: confidenceY * confidenceBytesPerRow)

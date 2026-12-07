@@ -13,8 +13,11 @@ targets:
     platform: iOS
     sources:
       - path: VisionAidDepth
-    resources:
+        excludes:
+          - Resources/yolo11n.mlpackage
       - path: VisionAidDepth/Resources/yolo11n.mlpackage
+        buildPhase: resources
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.visionaid.depth
