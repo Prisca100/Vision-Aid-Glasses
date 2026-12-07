@@ -64,9 +64,10 @@ text of requests that don't simply name an object.
 
 The current model knows the 80 objects listed in `model.json`. The bundled YOLO11n
 weights are still the pretrained COCO model, but are now exported at 480x480
-instead of 320x320 to retain more detail for smaller objects. Both pages show
-per-box class labels without confidence percentages and a stable, center-view
-"In front" readout.
+instead of 320x320 to retain more detail for smaller objects. Both browser pages
+show colored detection outlines without class names or confidence percentages.
+The stable, center-view readout indicates when an object is detected, without
+claiming which object it is.
 The model can still misclassify objects; better detection of project-specific
 items such as keys, wallets, earbuds, glasses or ID cards requires labeled
 training data and a custom-trained model.
@@ -79,9 +80,8 @@ view, and restored when it no longer sees one. The app can show a size-based
 distance estimate on screen without speaking a guessed object category.
 Proximity warnings require a higher-confidence detection to remain in a similar
 location for three consecutive frames; object boxes can still include model
-misclassifications. Detection labels show object names only, without confidence
-percentages. The pretrained COCO model has no "wall" class, so it can label a
-wall-like image region as a different known class. Higher image resolution and
+misclassifications. The pretrained COCO model has no "wall" class, so it can
+detect a wall-like image region as an object. Higher image resolution and
 stability filtering do not replace training and testing on your own scenes.
 Automatic proximity distance alerts are visual only; spoken class guidance is
 limited to an object the user explicitly selected with Voice Find.
@@ -92,7 +92,7 @@ selected level (and can reach 1% at very close range). It remains at or below
 browser, this threshold still uses the rough camera estimate described below.
 When the estimate reaches 2 metres or less, both browser layouts display a
 high-contrast close-range banner directly over the camera image. In headset
-fullscreen, the settings dock dims while the object label and close-range
+fullscreen, the settings dock dims while the detection outlines and close-range
 warning remain in each eye's camera view.
 
 These are **rough visual estimates**, based on typical object heights and an

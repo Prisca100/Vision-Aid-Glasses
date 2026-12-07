@@ -494,15 +494,6 @@ function drawDetections(detections) {
         const color = getClassColor(d.classId);
         ctx.strokeStyle = color;
         ctx.strokeRect(d.x, d.y, d.w, d.h);
-
-        const label = CLASS_NAMES[d.classId];
-        const labelWidth = ctx.measureText(label).width + fontSize;
-        const labelX = Math.max(0, Math.min(d.x, canvas.width - labelWidth));
-        const labelY = Math.max(labelHeight, d.y);
-        ctx.fillStyle = color;
-        ctx.fillRect(labelX, labelY - labelHeight, labelWidth, labelHeight);
-        ctx.fillStyle = '#000';
-        ctx.fillText(label, labelX + fontSize / 2, labelY - fontSize / 4);
     }
 
     drawCameraHud(fontSize, labelHeight);
@@ -514,15 +505,13 @@ function drawCameraHud(fontSize, labelHeight) {
     ctx.textBaseline = 'middle';
 
     if (currentFrontDetection && frontObjectStability?.stable) {
-        const label = `IN FRONT: ${CLASS_NAMES[currentFrontDetection.classId]}`;
-        drawHudLabel(label, 0.08, fontSize, labelHeight, '#123d24');
+        drawHudLabel('OBJECT IN FRONT', 0.08, fontSize, labelHeight, '#123d24');
     }
 
     if (!proximityWarning.hidden) {
         const distance = currentObjectDistance;
         const roundedDistance = Math.max(0.5, Math.round(distance * 2) / 2);
-        const className = CLASS_NAMES[obstacleDetectionStability.classId];
-        const label = `CLOSE: ${className}  ~${roundedDistance.toFixed(1)} m`;
+        const label = `CLOSE  ~${roundedDistance.toFixed(1)} m`;
         drawHudLabel(label, 0.2, fontSize, labelHeight, '#a71919');
     }
 
@@ -567,9 +556,9 @@ function updateDetectionSummary(detections) {
     if (!bestDetection) {
         detectedObjectStatus.textContent = 'No clear object detected in front.';
     } else if (!frontObjectStability.stable) {
-        detectedObjectStatus.textContent = 'Confirming object in front...';
+        detectedObjectStatus.textContent = 'Checking detection in front...';
     } else {
-        detectedObjectStatus.textContent = `In front: ${CLASS_NAMES[bestDetection.classId]}`;
+        detectedObjectStatus.textContent = 'Object detected in front.';
     }
 }
 
@@ -611,7 +600,6 @@ function updateObstacleFeedback(detections, frameHeight) {
     const closest = centreDetections
         .map(detection => ({
             detection,
-            className: CLASS_NAMES[detection.classId],
             distance: Proximity.estimateDistance(
                 detection,
                 CLASS_NAMES[detection.classId],
@@ -650,7 +638,7 @@ function updateObstacleFeedback(detections, frameHeight) {
         obstacleDetectionStability.stable;
     proximityWarning.hidden = !isClose;
     proximityWarning.textContent = isClose
-        ? `CLOSE: ${closest.className}, ${distanceLabel}.`
+        ? `CLOSE: ${distanceLabel}.`
         : '';
     proximityStatus.textContent = isClose
         ? `Close object detected, ${distanceLabel} (rough estimate)`
