@@ -494,6 +494,15 @@ function drawDetections(detections) {
         const color = getClassColor(d.classId);
         ctx.strokeStyle = color;
         ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+        const label = CLASS_NAMES[d.classId];
+        const labelWidth = ctx.measureText(label).width + fontSize;
+        const labelX = Math.max(0, Math.min(d.x, canvas.width - labelWidth));
+        const labelY = Math.max(labelHeight, d.y);
+        ctx.fillStyle = color;
+        ctx.fillRect(labelX, labelY - labelHeight, labelWidth, labelHeight);
+        ctx.fillStyle = '#000';
+        ctx.fillText(label, labelX + fontSize / 2, labelY - fontSize / 4);
     }
 
     drawCameraHud(fontSize, labelHeight);
