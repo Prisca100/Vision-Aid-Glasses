@@ -2,8 +2,9 @@
 // vertical field of view. They are not measurements and must not guide walking.
 (function (root) {
     const MUSIC_DUCK_DISTANCE_METRES = 2;
-    const FULL_VOLUME_DISTANCE_METRES = 4;
-    const MIN_MUSIC_FACTOR_NEARBY = 0.1;
+    const QUIET_VOLUME_DISTANCE_METRES = 4;
+    const FULL_VOLUME_DISTANCE_METRES = 5;
+    const MIN_MUSIC_FACTOR_NEARBY = 0.01;
 
     const TYPICAL_HEIGHT_METRES = {
         person: 1.7,
@@ -65,15 +66,22 @@
         if (distance <= MUSIC_DUCK_DISTANCE_METRES) {
             return Math.max(
                 MIN_MUSIC_FACTOR_NEARBY,
-                (distance / MUSIC_DUCK_DISTANCE_METRES) * 0.2
+                (distance / MUSIC_DUCK_DISTANCE_METRES) * 0.02
             );
         }
 
-        const recoveryRange =
-            FULL_VOLUME_DISTANCE_METRES - MUSIC_DUCK_DISTANCE_METRES;
-        const recovery =
-            (distance - MUSIC_DUCK_DISTANCE_METRES) / recoveryRange;
-        return Math.min(1, 0.2 + recovery * 0.8);
+        if (distance <= QUIET_VOLUME_DISTANCE_METRES) {
+            return 0.02 +
+                ((distance - MUSIC_DUCK_DISTANCE_METRES) /
+                    (QUIET_VOLUME_DISTANCE_METRES - MUSIC_DUCK_DISTANCE_METRES)) *
+                0.08;
+        }
+
+        return Math.min(
+            1,
+            0.1 + ((distance - QUIET_VOLUME_DISTANCE_METRES) /
+                (FULL_VOLUME_DISTANCE_METRES - QUIET_VOLUME_DISTANCE_METRES)) * 0.9
+        );
     }
 
     function updateDetectionStability(previous, detection, frameWidth, requiredFrames = 3) {
@@ -106,6 +114,8 @@
         musicLevelForDistance,
         updateDetectionStability,
         MUSIC_DUCK_DISTANCE_METRES,
+        QUIET_VOLUME_DISTANCE_METRES,
+        FULL_VOLUME_DISTANCE_METRES,
         MIN_MUSIC_FACTOR_NEARBY
     };
     root.Proximity = api;

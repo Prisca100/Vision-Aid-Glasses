@@ -78,16 +78,21 @@ view, and restored when it no longer sees one. The app can show a size-based
 distance estimate on screen without speaking a guessed object category.
 Proximity warnings require a higher-confidence detection to remain in a similar
 location for three consecutive frames; object boxes can still include model
-misclassifications.
+misclassifications. Detection labels show object names only, without confidence
+percentages. The pretrained COCO model has no "wall" class, so it can label a
+wall-like image region as a different known class. Higher image resolution and
+stability filtering do not replace training and testing on your own scenes.
 Automatic proximity distance alerts are visual only; spoken class guidance is
 limited to an object the user explicitly selected with Voice Find.
 
-At an estimated distance of 2 metres or less, music drops to at most 20% of the
-selected level (and can reach 10% at very close range). It fades back toward the
-selected level between 2 and 4 metres. This threshold uses the same rough camera
-estimate described below, not a measured range.
+At an estimated distance of 2 metres or less, music drops to at most 2% of the
+selected level (and can reach 1% at very close range). It remains at or below
+10% through 4 metres, then fades back to the selected level by 5 metres. In the
+browser, this threshold still uses the rough camera estimate described below.
 When the estimate reaches 2 metres or less, both browser layouts display a
-high-contrast **CLOSE OBJECT** warning banner with the estimated range.
+high-contrast close-range banner directly over the camera image. In headset
+fullscreen, the settings dock dims while the object label and close-range
+warning remain in each eye's camera view.
 
 These are **rough visual estimates**, based on typical object heights and an
 assumed camera field of view. They are not measured distances and can be
@@ -97,17 +102,17 @@ path, and must not be used to avoid obstacles or navigate. Use a trained mobilit
 aid and appropriate supervision during any demonstration.
 
 For a demo, run the app on `localhost`, choose an audio file from the device,
-start the camera, then play the track. A supported object near the centre of the
-view lowers the music and may be announced when its estimated distance is within
-about 3 metres. Use a stationary, controlled setup rather than walking through
-an active space.
+start the camera, then play the track. A center-view detection lowers the music;
+close-range status is shown visually without an automatic spoken warning. Use a
+stationary, controlled setup rather than walking through an active space.
 
 ## Native depth-camera prototypes
 
 The native projects use real depth frames when supported:
 
-- **iOS:** `ios/` uses ARKit `sceneDepth`. It requires an iPhone or iPad with
-  LiDAR and a full Xcode installation. Install XcodeGen (`brew install xcodegen`),
+- **iOS:** `ios/` uses ARKit `sceneDepth` for camera-to-surface distance and runs
+  the bundled YOLO11n Core ML model for object labels. It requires a LiDAR iPhone
+  and a full Xcode installation. Install XcodeGen (`brew install xcodegen`),
   then run:
 
   ```
@@ -116,21 +121,23 @@ The native projects use real depth frames when supported:
   open VisionAidDepth.xcodeproj
   ```
 
-  Select a LiDAR-capable iPhone Pro/iPad Pro as the run destination and run from
-  Xcode. Simulator cameras do not provide LiDAR depth.
+  Connect the iPhone 16 Pro by USB, unlock it, select it as the run destination,
+  choose your Apple Development team under **Signing & Capabilities**, accept
+  the Developer Mode prompt on the phone if asked, then press Run. Simulator
+  cameras do not provide LiDAR depth. The app displays stable object labels and
+  a separate LiDAR surface-distance warning; LiDAR does not identify which
+  object produced the depth reading.
 - **Android:** `android/` uses the ARCore Depth API. Open the `android/` folder in
   Android Studio, allow Gradle sync, then run the `app` configuration on a
   device listed as supporting the ARCore Depth API. Some supported Android
   devices estimate depth from camera motion; ARCore depth does not mean the phone
   has LiDAR.
 
-Both apps show the camera preview, estimate the distance to visible surfaces in
-the centre region from real depth frames, smooth readings over several frames,
-and duck a user-selected local music file to at most 20% at 2 metres or closer.
-They do not yet run the web app's YOLO
-model to label those surfaces as people, chairs, or other object classes. They
-are prototypes for controlled demonstrations, not mobility aids or safe
-navigation systems.
+Both native apps lower local music to at most 2% at 2 metres or closer. The iOS
+app runs YOLO11n with Core ML; Android currently provides ARCore depth only and
+does not identify object classes. A COCO model can still confuse walls with
+known objects, including refrigerators. These are prototypes for controlled
+demonstrations, not mobility aids or safe navigation systems.
 
 ## Using your own model
 
@@ -161,6 +168,7 @@ The app needs the standard YOLO11 output. Models exported with `end2end` or
 | `voiceControls.js` | Voice commands |
 | `screenControls.js` | Right-eye view, fullscreen and tap to talk |
 | `proximity.js` | Rough camera-only distance estimate and music ducking curve |
+| `ios/VisionAidDepth/Resources/yolo11n.mlpackage` | On-device iOS object detector |
 | `server.py` | Serves the app and its voice commands |
 | `language_control.py` | Gemini and the computer's microphone |
 | `export_module.py` | Exports a model and writes `model.json` |

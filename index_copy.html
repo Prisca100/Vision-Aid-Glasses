@@ -258,6 +258,10 @@
             text-align: left;
             font-size: 12px;
         }
+        body.headset-mode #walk-audio-panel {
+            opacity: 0.08;
+            pointer-events: none;
+        }
 
         #walk-audio-panel label { display: block; margin: 4px 0; }
         #music-file { max-width: 100%; font-size: 11px; }
@@ -267,24 +271,16 @@
         #proximity-status { margin-top: 4px; color: #ffe08a; }
         #distance-warning { margin-top: 4px; color: #ffb4a9; line-height: 1.3; }
         #proximity-warning {
-            position: fixed;
-            top: max(52px, calc(env(safe-area-inset-top) + 44px));
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 120;
-            width: min(94vw, 560px);
-            padding: 14px 18px;
-            border: 2px solid #fff;
-            border-radius: 14px;
-            background: #b42318;
-            color: #fff;
-            font-size: clamp(17px, 3vw, 24px);
-            font-weight: 800;
-            line-height: 1.3;
-            text-align: center;
-            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.75);
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
         }
-        #proximity-warning[hidden] { display: none; }
 
         @media (orientation: portrait) {
             #rotate-prompt.show {
@@ -329,7 +325,7 @@
             <canvas id="right-eye"></canvas>
         </div>
     </div>
-    <div id="proximity-warning" role="alert" aria-live="assertive" hidden></div>
+    <div id="proximity-warning" aria-hidden="true" hidden></div>
 
     <!-- Bottom Floating Camera Dock -->
     <div id="controls">
@@ -356,7 +352,7 @@
         <p id="detected-object-status" aria-live="off">
             Waiting for a clear object detection.
         </p>
-        <p id="proximity-status" role="status" aria-live="polite">
+        <p id="proximity-status" aria-live="off">
             Start the camera to estimate nearby objects.
         </p>
         <p id="distance-warning">

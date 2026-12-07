@@ -2,11 +2,11 @@
 // voiceControls.js and screenControls.js load after this file and use the
 // variables and functions defined here.
 
-const CONF_THRESHOLD = 0.4;
+const CONF_THRESHOLD = 0.5;
 const IOU_THRESHOLD = 0.45;
 const DETECTION_INTERVAL_MS = 100;
 const MAX_ERRORS_IN_A_ROW = 5;
-const OBSTACLE_ALERT_CONFIDENCE = 0.55;
+const OBSTACLE_ALERT_CONFIDENCE = 0.65;
 
 // Beeps speed up as the target gets closer to the centre of the view.
 const BEEP_INTERVAL_CENTRE_MS = 250;
@@ -44,6 +44,7 @@ let session = null;
 let modelError = null;
 let obstacleDetectionStability = null;
 let frontObjectStability = null;
+let currentFrontDetection = null;
 let currentObjectDistance = null;
 let musicDuckFactor = 1;
 let musicSource = null;
@@ -485,7 +486,7 @@ function drawDetections(detections) {
     // 15 px on a 640 px wide video, and the same thickness on screen at any
     // other camera resolution.
     ctx.lineWidth = Math.max(canvas.width, canvas.height) * 15 / 640;
-    const fontSize = Math.max(14, Math.max(canvas.width, canvas.height) * 18 / 640);
+    const fontSize = Math.max(16, Math.max(canvas.width, canvas.height) * 20 / 640);
     const labelHeight = fontSize * 1.5;
     ctx.font = `bold ${fontSize}px Arial`;
 
@@ -493,18 +494,49 @@ function drawDetections(detections) {
         const color = getClassColor(d.classId);
         ctx.strokeStyle = color;
         ctx.strokeRect(d.x, d.y, d.w, d.h);
-
-        if (d.score < OBSTACLE_ALERT_CONFIDENCE) continue;
-
-        const label = `${CLASS_NAMES[d.classId]} ${(d.score * 100).toFixed(0)}%`;
-        const labelWidth = ctx.measureText(label).width + fontSize;
-        const labelX = Math.max(0, Math.min(d.x, canvas.width - labelWidth));
-        const labelY = Math.max(labelHeight, d.y);
-        ctx.fillStyle = color;
-        ctx.fillRect(labelX, labelY - labelHeight, labelWidth, labelHeight);
-        ctx.fillStyle = '#000';
-        ctx.fillText(label, labelX + fontSize / 2, labelY - fontSize / 4);
     }
+
+    drawCameraHud(fontSize, labelHeight);
+}
+
+function drawCameraHud(fontSize, labelHeight) {
+    ctx.save();
+    ctx.font = `bold ${fontSize}px Arial`;
+    ctx.textBaseline = 'middle';
+
+    if (currentFrontDetection && frontObjectStability?.stable) {
+        const label = `IN FRONT: ${CLASS_NAMES[currentFrontDetection.classId]}`;
+        drawHudLabel(label, 0.08, fontSize, labelHeight, '#123d24');
+    }
+
+    if (!proximityWarning.hidden) {
+        const distance = currentObjectDistance;
+        const roundedDistance = Math.max(0.5, Math.round(distance * 2) / 2);
+        const className = CLASS_NAMES[obstacleDetectionStability.classId];
+        const label = `CLOSE: ${className}  ~${roundedDistance.toFixed(1)} m`;
+        drawHudLabel(label, 0.2, fontSize, labelHeight, '#a71919');
+    }
+
+    ctx.restore();
+}
+
+function drawHudLabel(label, verticalPosition, fontSize, labelHeight, background) {
+    const padding = fontSize * 0.65;
+    const width = Math.min(
+        canvas.width,
+        ctx.measureText(label).width + padding * 2
+    );
+    const x = (canvas.width - width) / 2;
+    const y = Math.max(labelHeight / 2, canvas.height * verticalPosition);
+    const height = labelHeight * 1.5;
+
+    ctx.fillStyle = background;
+    ctx.fillRect(x, y - height / 2, width, height);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = Math.max(2, fontSize / 10);
+    ctx.strokeRect(x, y - height / 2, width, height);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, x + padding, y);
 }
 
 function updateDetectionSummary(detections) {
@@ -515,6 +547,7 @@ function updateDetectionSummary(detections) {
         )
         .sort((a, b) => b.score - a.score);
     const bestDetection = frontDetections[0];
+    currentFrontDetection = bestDetection ?? null;
 
     frontObjectStability = Proximity.updateDetectionStability(
         frontObjectStability,
@@ -527,9 +560,7 @@ function updateDetectionSummary(detections) {
     } else if (!frontObjectStability.stable) {
         detectedObjectStatus.textContent = 'Confirming object in front...';
     } else {
-        detectedObjectStatus.textContent =
-            `In front: ${CLASS_NAMES[bestDetection.classId]} ` +
-            `(${(bestDetection.score * 100).toFixed(0)}% confidence)`;
+        detectedObjectStatus.textContent = `In front: ${CLASS_NAMES[bestDetection.classId]}`;
     }
 }
 
@@ -610,10 +641,10 @@ function updateObstacleFeedback(detections, frameHeight) {
         obstacleDetectionStability.stable;
     proximityWarning.hidden = !isClose;
     proximityWarning.textContent = isClose
-        ? `CLOSE OBJECT: about ${closest.distance.toFixed(1)} m. Music reduced.`
+        ? `CLOSE: ${closest.className}, ${distanceLabel}.`
         : '';
     proximityStatus.textContent = isClose
-        ? `Close object detected, ${distanceLabel}; music reduced (rough estimate)`
+        ? `Close object detected, ${distanceLabel} (rough estimate)`
         : `Object detected, ${distanceLabel} (rough estimate)`;
 
 }

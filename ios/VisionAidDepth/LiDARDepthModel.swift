@@ -1,19 +1,29 @@
 import ARKit
-import AVFoundation
 import Combine
+import CoreML
+import ImageIO
 import SceneKit
 import SwiftUI
+import UIKit
+import Vision
 
 @MainActor
 final class LiDARDepthModel: ObservableObject {
     @Published private(set) var distance: Float?
+    @Published private(set) var detectedObject: String?
     @Published private(set) var status = "Starting depth camera..."
 
     private weak var sceneView: ARSCNView?
-    private var lastAnnouncementAt = Date.distantPast
-    private var lastAnnouncementBand: Int?
     private var recentDistances: [Float] = []
-    private let synthesizer = AVSpeechSynthesizer()
+    private let visionQueue = DispatchQueue(
+        label: "org.visionaid.depth.object-detection",
+        qos: .userInitiated
+    )
+    private var visionRequest: VNCoreMLRequest?
+    private var lastObjectRequestAt = -Double.infinity
+    private var candidateClass: String?
+    private var candidateCenter = CGPoint.zero
+    private var candidateFrames = 0
 
     func attach(to view: ARSCNView) {
         guard sceneView !== view else { return }
@@ -26,11 +36,11 @@ final class LiDARDepthModel: ObservableObject {
             status = "LiDAR scene depth is unavailable on this iPhone."
             return
         }
-
         let configuration = ARWorldTrackingConfiguration()
         configuration.frameSemantics.insert(.sceneDepth)
         view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         status = "LiDAR depth active. Camera and depth are processed on this device."
+        loadObjectDetector()
     }
 
     func stop() {
@@ -42,6 +52,8 @@ final class LiDARDepthModel: ObservableObject {
     }
 
     private func updateDepth(_ frame: ARFrame) {
+        detectObject(in: frame)
+
         guard let depthData = frame.sceneDepth else {
             distance = nil
             status = "No depth data in the current camera frame."
@@ -119,29 +131,118 @@ final class LiDARDepthModel: ObservableObject {
         }
         let measuredDistance = recentDistances.sorted()[recentDistances.count / 2]
         distance = measuredDistance
-        status = "LiDAR depth active. Nearest center-region surface estimate."
-        announceIfNeeded(measuredDistance)
+
     }
 
-    private func announceIfNeeded(_ measuredDistance: Float) {
-        guard measuredDistance <= 3 else {
-            lastAnnouncementBand = nil
+    private func loadObjectDetector() {
+        guard let packageURL = Bundle.main.url(
+            forResource: "yolo11n",
+            withExtension: "mlpackage"
+        ) else {
+            status = "LiDAR active; bundled YOLO model is missing."
             return
         }
 
-        let band = Int(measuredDistance.rounded())
-        let now = Date()
-        guard band != lastAnnouncementBand, now.timeIntervalSince(lastAnnouncementAt) >= 4 else {
+        visionQueue.async { [weak self] in
+            do {
+                let compiledURL = try MLModel.compileModel(at: packageURL)
+                let configuration = MLModelConfiguration()
+                configuration.computeUnits = .all
+                let model = try MLModel(contentsOf: compiledURL, configuration: configuration)
+                let visionModel = try VNCoreMLModel(for: model)
+                let request = VNCoreMLRequest(model: visionModel)
+                request.imageCropAndScaleOption = .scaleFit
+
+                DispatchQueue.main.async {
+                    self?.visionRequest = request
+                    self?.status = "LiDAR and on-device object detection active."
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.status = "Could not load object model: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func detectObject(in frame: ARFrame) {
+        guard
+            let request = visionRequest,
+            frame.timestamp - lastObjectRequestAt >= 0.35
+        else {
+            return
+        }
+        lastObjectRequestAt = frame.timestamp
+
+        let pixelBuffer = frame.capturedImage
+        let orientation = imageOrientation
+        visionQueue.async { [weak self] in
+            do {
+                let handler = VNImageRequestHandler(
+                    cvPixelBuffer: pixelBuffer,
+                    orientation: orientation,
+                    options: [:]
+                )
+                try handler.perform([request])
+                let observations = (request.results as? [VNRecognizedObjectObservation]) ?? []
+                let best = observations
+                    .filter { observation in
+                        guard let label = observation.labels.first else { return false }
+                        return label.confidence >= 0.65 &&
+                            observation.boundingBox.midX >= 0.15 &&
+                            observation.boundingBox.midX <= 0.85
+                    }
+                    .max { left, right in
+                        (left.labels.first?.confidence ?? 0) <
+                            (right.labels.first?.confidence ?? 0)
+                    }
+
+                DispatchQueue.main.async {
+                    self?.updateObjectCandidate(best)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.status = "Object detection error: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private var imageOrientation: CGImagePropertyOrientation {
+        switch sceneView?.window?.windowScene?.interfaceOrientation {
+        case .portrait: return .right
+        case .portraitUpsideDown: return .left
+        case .landscapeLeft: return .up
+        case .landscapeRight: return .down
+        default: return .right
+        }
+    }
+
+    private func updateObjectCandidate(_ observation: VNRecognizedObjectObservation?) {
+        guard
+            let observation,
+            let label = observation.labels.first?.identifier
+        else {
+            candidateClass = nil
+            candidateFrames = 0
+            detectedObject = nil
             return
         }
 
-        lastAnnouncementBand = band
-        lastAnnouncementAt = now
-        let utterance = AVSpeechUtterance(
-            string: String(format: "Surface about %.1f meters away", measuredDistance)
+        let center = CGPoint(
+            x: observation.boundingBox.midX,
+            y: observation.boundingBox.midY
         )
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        synthesizer.speak(utterance)
+        let sameCandidate =
+            candidateClass == label &&
+            hypot(center.x - candidateCenter.x, center.y - candidateCenter.y) <= 0.18
+        candidateFrames = sameCandidate ? candidateFrames + 1 : 1
+        candidateClass = label
+        candidateCenter = center
+
+        if candidateFrames >= 3 {
+            detectedObject = label
+        }
     }
 }
 

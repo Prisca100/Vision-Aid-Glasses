@@ -108,6 +108,10 @@
             text-align: left;
             font-size: 13px;
         }
+        body.headset-mode #walk-audio-panel {
+            opacity: 0.08;
+            pointer-events: none;
+        }
         #walk-audio-panel label { display: block; margin-bottom: 6px; }
         #walk-music { width: 100%; height: 34px; }
         #music-volume { width: 100%; }
@@ -115,24 +119,16 @@
         #proximity-status { margin-top: 6px; color: #ffe08a; }
         #distance-warning { margin-top: 4px; color: #ffb4a9; font-size: 11px; }
         #proximity-warning {
-            position: fixed;
-            top: 62px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 120;
-            width: min(94vw, 560px);
-            padding: 14px 18px;
-            border: 2px solid #fff;
-            border-radius: 12px;
-            background: #b42318;
-            color: #fff;
-            font-size: clamp(17px, 3vw, 24px);
-            font-weight: 800;
-            line-height: 1.3;
-            text-align: center;
-            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.75);
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
         }
-        #proximity-warning[hidden] { display: none; }
     </style>
     <!-- Pinned so that a new release can't break the app. If you change the version, update the integrity hash too. -->
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"
@@ -165,7 +161,7 @@
                     <canvas id="right-eye"></canvas>
                 </div>
             </div>
-            <div id="proximity-warning" role="alert" aria-live="assertive" hidden></div>
+            <div id="proximity-warning" aria-hidden="true" hidden></div>
             <section id="walk-audio-panel" aria-label="Walk audio and obstacle estimate">
                 <label for="music-file">Walk music (choose an audio file on this device)</label>
                 <input id="music-file" type="file" accept="audio/*">
@@ -175,7 +171,7 @@
                 <p id="detected-object-status" aria-live="off">
                     Waiting for a clear object detection.
                 </p>
-                <p id="proximity-status" role="status" aria-live="polite">
+                <p id="proximity-status" aria-live="off">
                     Start the camera to estimate nearby objects.
                 </p>
                 <p id="distance-warning">

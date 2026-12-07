@@ -277,9 +277,13 @@ public final class WalkActivity extends Activity implements DepthRenderer.Listen
         if (player == null) return;
         float factor = 1f;
         if (Float.isFinite(currentDistance)) {
-            factor = currentDistance <= 2f
-                    ? Math.max(0.1f, currentDistance / 2f * 0.2f)
-                    : Math.min(1f, 0.2f + ((currentDistance - 2f) / 2f) * 0.8f);
+            if (currentDistance <= 2f) {
+                factor = Math.max(0.01f, currentDistance / 2f * 0.02f);
+            } else if (currentDistance <= 4f) {
+                factor = 0.02f + ((currentDistance - 2f) / 2f) * 0.08f;
+            } else {
+                factor = Math.min(1f, 0.1f + ((currentDistance - 4f) / 1f) * 0.9f);
+            }
         }
         float volume = baseVolume * factor;
         player.setVolume(volume, volume);

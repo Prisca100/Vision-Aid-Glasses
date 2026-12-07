@@ -15,18 +15,57 @@ struct WalkDetectionView: View {
             LiDARCameraView(model: depth)
                 .ignoresSafeArea()
 
+            VStack(spacing: 10) {
+                if let distance = depth.distance, distance <= 2 {
+                    Text(String(format: "CLOSE SURFACE  ·  %.1f m", distance))
+                        .font(.system(size: 24, weight: .heavy, design: .rounded))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .background(.red.opacity(0.94), in: RoundedRectangle(cornerRadius: 14))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(.white, lineWidth: 3)
+                        }
+                        .accessibilityAddTraits(.isHeader)
+                }
+
+                Text(depth.distance.map {
+                    String(format: "Surface ahead: %.1f m", $0)
+                } ?? "Depth unavailable")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.8), in: Capsule())
+
+                if let detectedObject = depth.detectedObject {
+                    Text("IN FRONT: \(detectedObject.uppercased())")
+                        .font(.system(size: 24, weight: .heavy, design: .rounded))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(.blue.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(.white, lineWidth: 2)
+                        }
+                }
+
+                Text(depth.status)
+                    .font(.footnote.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .foregroundStyle(.white)
+            .padding(.top, 60)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
+
             VStack(spacing: 16) {
                 Text("Vision Aid Walk")
                     .font(.title2.bold())
-                Text(depth.status)
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-
-                Text(depth.distance.map { String(format: "Nearest surface: %.1f m", $0) }
-                     ?? "Distance unavailable")
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .monospacedDigit()
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(selectedAudioName)
@@ -49,13 +88,13 @@ struct WalkDetectionView: View {
                                 updateMusicVolume()
                             }
                     }
-                    Text("Music lowers when a nearby surface appears in the center of view.")
+                    Text("At 2 m or closer, music drops to 2% or less of the selected level.")
                         .font(.footnote)
                 }
                 .padding()
                 .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
 
-                Text("Depth is measured from the camera to visible surfaces. This prototype is not a mobility aid and cannot guarantee obstacle detection or safe navigation.")
+                Text("LiDAR measures camera-to-surface distance; it does not identify objects or guarantee what is in your walking path. This prototype is not a mobility aid.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
@@ -125,9 +164,12 @@ struct WalkDetectionView: View {
         let proximity = depth.distance.map {
             let distance = Double($0)
             if distance <= 2 {
-                return max(0.1, distance / 2 * 0.2)
+                return max(0.01, distance / 2 * 0.02)
             }
-            return min(1, 0.2 + ((distance - 2) / 2) * 0.8)
+            if distance <= 4 {
+                return 0.02 + ((distance - 2) / 2) * 0.08
+            }
+            return min(1, 0.1 + ((distance - 4) / 1) * 0.9)
         } ?? 1
         audioPlayer?.volume = Float(baseVolume * proximity)
     }

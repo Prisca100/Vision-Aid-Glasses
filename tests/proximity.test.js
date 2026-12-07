@@ -23,20 +23,21 @@ test('does not present a distance for unsupported or invalid detections', () => 
 });
 
 test('music gets quieter as the estimated object gets closer', () => {
-    assert.equal(musicLevelForDistance(0.3), 0.1);
+    assert.equal(musicLevelForDistance(0.3), 0.01);
     assert.ok(musicLevelForDistance(1) < musicLevelForDistance(2));
-    assert.ok(musicLevelForDistance(3) < 1);
-    assert.equal(musicLevelForDistance(4), 1);
+    assert.ok(musicLevelForDistance(3) < 0.1);
+    assert.equal(musicLevelForDistance(4), 0.1);
+    assert.equal(musicLevelForDistance(5), 1);
 });
 
 test('detections at or under two metres trigger a strong music reduction', () => {
     const threshold = 2;
 
-    assert.equal(musicLevelForDistance(threshold), 0.2);
-    assert.ok(musicLevelForDistance(threshold - 0.01) <= 0.2);
-    assert.equal(musicLevelForDistance(threshold - 0.01), 0.199);
-    assert.ok(musicLevelForDistance(1) <= 0.1);
-    assert.equal(musicLevelForDistance(2.5), 0.4);
+    assert.equal(musicLevelForDistance(threshold), 0.02);
+    assert.ok(musicLevelForDistance(threshold - 0.01) <= 0.02);
+    assert.equal(musicLevelForDistance(threshold - 0.01), 0.0199);
+    assert.ok(musicLevelForDistance(1) <= 0.01);
+    assert.equal(musicLevelForDistance(2.5), 0.04);
 });
 
 test('music returns to the selected volume without a distance estimate', () => {
