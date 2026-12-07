@@ -203,7 +203,7 @@ final class LiDARDepthModel: NSObject, ObservableObject {
                 let observations = (request.results as? [VNRecognizedObjectObservation]) ?? []
                 let detections = observations.filter { observation in
                     guard let label = observation.labels.first else { return false }
-                    return label.confidence >= 0.65 &&
+                    return label.confidence >= 0.5 &&
                         observation.boundingBox.width > 0 &&
                         observation.boundingBox.height > 0
                 }
