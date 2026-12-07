@@ -28,6 +28,10 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: org.visionaid.depth.spotify
+            CFBundleURLSchemes:
+              - visionaid-depth-login
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.visionaid.depth

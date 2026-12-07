@@ -74,10 +74,10 @@ training data and a custom-trained model.
 
 ## Walk audio and rough visual distance
 
-Both page designs let you choose an audio file stored on the device. Music volume
-is reduced when the detector sees a supported object near the centre of the camera
-view, and restored when it no longer sees one. The app can show a size-based
-distance estimate on screen without speaking a guessed object category.
+Both browser layouts let you choose an audio file stored on the device. Music
+volume is reduced when the detector sees a supported object near the centre of
+the camera view, and restored when it no longer sees one. The app can show a
+size-based distance estimate on screen without speaking a guessed object category.
 Proximity warnings require a higher-confidence detection to remain in a similar
 location for three consecutive frames; object boxes can still include model
 misclassifications. The pretrained COCO model has no "wall" class, so it can
@@ -130,16 +130,25 @@ The native projects use real depth frames when supported:
   indicators stay at the top of each eye. Confident object detections are shown
   with class-specific outline colors, without class labels or confidence values.
   Music controls and the safety note are in a sheet instead of covering the camera.
+  Music volume can be ducked through Spotify, which requires a Spotify Premium
+  account and a Spotify developer app. To configure it, create a Spotify app in
+  the Spotify Developer Dashboard, then under **Edit Settings** add bundle ID
+  `org.visionaid.depth` and redirect URI `visionaid-depth-login://callback`.
+  Enter the app's Client ID in the music sheet and sign in with Spotify. The app
+  uses Authorization Code with PKCE and does not need a Client Secret.
 - **Android:** `android/` uses the ARCore Depth API. Open the `android/` folder in
   Android Studio, allow Gradle sync, then run the `app` configuration on a
   device listed as supporting the ARCore Depth API. Some supported Android
   devices estimate depth from camera motion; ARCore depth does not mean the phone
   has LiDAR.
 
-Both native apps lower local music to at most 2% at 2 metres or closer. The iOS
-app runs YOLO11n with Core ML; Android currently provides ARCore depth only and
-does not identify object classes. A COCO model can still confuse walls with
-known objects, including refrigerators. These are prototypes for controlled
+The native iOS app can lower active Spotify playback to at most 2% at 2 metres
+or closer, restoring the prior volume when playback pauses, ends, or the camera
+screen closes. It uses ARKit camera-to-surface distance, not object detection, to
+control the volume. The Android prototype can duck music selected in the app.
+The iOS app runs YOLO11n with Core ML; Android currently provides ARCore depth
+only and does not identify object classes. A COCO model can still confuse walls
+with known objects, including refrigerators. These are prototypes for controlled
 demonstrations, not mobility aids or safe navigation systems.
 
 ## Using your own model

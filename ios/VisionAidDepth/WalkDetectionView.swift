@@ -1,15 +1,10 @@
-import AVFoundation
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct WalkDetectionView: View {
     @StateObject private var depth = LiDARDepthModel()
-    @State private var audioPlayer: AVAudioPlayer?
-    @State private var selectedAudioName = "No music selected"
-    @State private var baseVolume: Double = 0.7
+    @StateObject private var spotify = SpotifyController()
+    @State private var spotifyClientID = ""
     @State private var showingMusicControls = false
-    @State private var showingAudioPicker = false
-    @State private var audioAccessURL: URL?
 
     var body: some View {
         GeometryReader { geometry in
@@ -39,26 +34,21 @@ struct WalkDetectionView: View {
         .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
-        .onAppear(perform: depth.start)
+        .onAppear {
+            depth.start()
+            spotify.updateDistance(depth.distance)
+            spotify.startMonitoring()
+        }
         .sheet(isPresented: $showingMusicControls) {
             musicControls
-                .fileImporter(
-                    isPresented: $showingAudioPicker,
-                    allowedContentTypes: [.audio],
-                    allowsMultipleSelection: false,
-                    onCompletion: loadAudio
-                )
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .onChange(of: depth.distance) { _ in
-            updateMusicVolume()
+        .onChange(of: depth.distance) { distance in
+            spotify.updateDistance(distance)
         }
         .onDisappear {
-            audioPlayer?.stop()
-            if let audioAccessURL {
-                audioAccessURL.stopAccessingSecurityScopedResource()
-            }
+            spotify.stopMonitoring()
             depth.stop()
         }
     }
@@ -183,37 +173,58 @@ struct WalkDetectionView: View {
     }
 
     private var musicControls: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Music")
-                .font(.title2.bold())
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Spotify")
+                    .font(.title2.bold())
 
-            Text(selectedAudioName)
-                .lineLimit(1)
-
-            HStack(spacing: 12) {
-                Button("Choose music") {
-                    showingAudioPicker = true
-                }
-
-                Button(audioPlayer?.isPlaying == true ? "Pause" : "Play") {
-                    toggleMusic()
-                }
-                .disabled(audioPlayer == nil)
-            }
-
-            HStack {
-                Text("Volume")
-                Slider(value: $baseVolume, in: 0...1)
-                    .onChange(of: baseVolume) { _ in
-                        updateMusicVolume()
+                if spotify.isConnected {
+                    Text(spotify.currentTrack ?? "No active Spotify playback")
+                        .lineLimit(1)
+                    Text(spotify.status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Disconnect Spotify") {
+                        Task { await spotify.disconnect() }
                     }
-            }
+                } else {
+                    Text("Connect Spotify Premium to detect playback and lower its volume near surfaces.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
 
-            Text("LiDAR reports camera-to-surface distance, not a verified obstacle or safe path. Music drops sharply near surfaces.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                    TextField("Spotify Client ID", text: $spotifyClientID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder)
+
+                    Button(spotify.isAuthorizing ? "Connecting..." : "Connect Spotify") {
+                        Task { await spotify.connect(clientID: spotifyClientID) }
+                    }
+                    .disabled(
+                        spotify.isAuthorizing ||
+                        spotifyClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+
+                    Text(spotify.status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+
+                    Text("In Spotify Dashboard > Edit Settings, add bundle ID org.visionaid.depth and redirect URI \(SpotifyController.redirectURI). Enter the Client ID here; never enter a Client Secret.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
+                Text("LiDAR reports camera-to-surface distance, not a verified obstacle or safe path. Music drops sharply near surfaces.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(24)
         }
-        .padding(24)
+        .onAppear {
+            spotifyClientID = spotify.configuredClientID
+        }
     }
 
     private var visibleError: String? {
@@ -230,55 +241,5 @@ struct WalkDetectionView: View {
             return nil
         }
         return status
-    }
-
-    private func loadAudio(_ result: Result<[URL], Error>) {
-        var temporaryAccessURL: URL?
-        do {
-            guard let url = try result.get().first else { return }
-            let hasAccess = url.startAccessingSecurityScopedResource()
-            if hasAccess {
-                temporaryAccessURL = url
-            }
-            let player = try AVAudioPlayer(contentsOf: url)
-            player.numberOfLoops = -1
-            player.volume = Float(baseVolume)
-            player.prepareToPlay()
-            audioPlayer?.stop()
-            audioPlayer = player
-            if let audioAccessURL {
-                audioAccessURL.stopAccessingSecurityScopedResource()
-            }
-            audioAccessURL = temporaryAccessURL
-            temporaryAccessURL = nil
-            selectedAudioName = url.lastPathComponent
-        } catch {
-            temporaryAccessURL?.stopAccessingSecurityScopedResource()
-            depth.setStatus("Could not load music: \(error.localizedDescription)")
-        }
-    }
-
-    private func toggleMusic() {
-        guard let audioPlayer else { return }
-        if audioPlayer.isPlaying {
-            audioPlayer.pause()
-        } else {
-            audioPlayer.play()
-            updateMusicVolume()
-        }
-    }
-
-    private func updateMusicVolume() {
-        let proximity = depth.distance.map {
-            let distance = Double($0)
-            if distance <= 2 {
-                return max(0.01, distance / 2 * 0.02)
-            }
-            if distance <= 4 {
-                return 0.02 + ((distance - 2) / 2) * 0.08
-            }
-            return min(1, 0.1 + ((distance - 4) / 1) * 0.9)
-        } ?? 1
-        audioPlayer?.volume = Float(baseVolume * proximity)
     }
 }
