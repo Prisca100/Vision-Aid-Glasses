@@ -11,6 +11,7 @@ import Vision
 final class LiDARDepthModel: NSObject, ObservableObject {
     @Published private(set) var distance: Float?
     @Published private(set) var detectedObject: String?
+    @Published private(set) var objectBoxes: [CGRect] = []
     @Published private(set) var cameraImage: UIImage?
     @Published private(set) var status = "Starting depth camera..."
 
@@ -200,23 +201,30 @@ final class LiDARDepthModel: NSObject, ObservableObject {
                 )
                 try handler.perform([request])
                 let observations = (request.results as? [VNRecognizedObjectObservation]) ?? []
-                let best = observations
+                let detections = observations.filter { observation in
+                    guard let label = observation.labels.first else { return false }
+                    return label.confidence >= 0.65 &&
+                        observation.boundingBox.width > 0 &&
+                        observation.boundingBox.height > 0
+                }
+                let best = detections
                     .filter { observation in
-                        guard let label = observation.labels.first else { return false }
-                        return label.confidence >= 0.65 &&
-                            observation.boundingBox.midX >= 0.15 &&
-                            observation.boundingBox.midX <= 0.85
+                        observation.boundingBox.midX >= 0.15 &&
+                        observation.boundingBox.midX <= 0.85
                     }
                     .max { left, right in
                         (left.labels.first?.confidence ?? 0) <
                             (right.labels.first?.confidence ?? 0)
                     }
+                let objectBoxes = detections.map(\.boundingBox)
 
                 DispatchQueue.main.async {
+                    self?.objectBoxes = objectBoxes
                     self?.updateObjectCandidate(best)
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self?.objectBoxes = []
                     self?.status = "Object detection error: \(error.localizedDescription)"
                 }
             }

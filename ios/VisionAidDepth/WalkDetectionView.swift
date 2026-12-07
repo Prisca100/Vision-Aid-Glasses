@@ -89,6 +89,23 @@ struct WalkDetectionView: View {
                     .scaledToFill()
                     .frame(width: width, height: height)
                     .clipped()
+
+                GeometryReader { proxy in
+                    ForEach(depth.objectBoxes.indices, id: \.self) { index in
+                        let box = boundingBoxFrame(
+                            depth.objectBoxes[index],
+                            imageSize: cameraImage.size,
+                            viewSize: proxy.size
+                        )
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(.cyan, lineWidth: 3)
+                            .shadow(color: .black.opacity(0.8), radius: 2)
+                            .frame(width: box.width, height: box.height)
+                            .position(x: box.midX, y: box.midY)
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
 
             VStack(spacing: 5) {
@@ -129,6 +146,30 @@ struct WalkDetectionView: View {
         }
         .frame(width: width, height: height)
         .clipped()
+    }
+
+    private func boundingBoxFrame(
+        _ normalizedBox: CGRect,
+        imageSize: CGSize,
+        viewSize: CGSize
+    ) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
+
+        let scale = max(
+            viewSize.width / imageSize.width,
+            viewSize.height / imageSize.height
+        )
+        let displayedWidth = imageSize.width * scale
+        let displayedHeight = imageSize.height * scale
+        let offsetX = (viewSize.width - displayedWidth) / 2
+        let offsetY = (viewSize.height - displayedHeight) / 2
+
+        return CGRect(
+            x: offsetX + normalizedBox.minX * displayedWidth,
+            y: offsetY + (1 - normalizedBox.maxY) * displayedHeight,
+            width: normalizedBox.width * displayedWidth,
+            height: normalizedBox.height * displayedHeight
+        )
     }
 
     private var musicControls: some View {
