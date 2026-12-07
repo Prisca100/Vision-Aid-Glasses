@@ -2,7 +2,11 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { estimateDistance, musicLevelForDistance } = require('../proximity.js');
+const {
+    estimateDistance,
+    musicLevelForDistance,
+    updateDetectionStability
+} = require('../proximity.js');
 
 test('estimates distance for supported object classes', () => {
     const near = estimateDistance({ h: 500 }, 'person', 960);
@@ -37,4 +41,31 @@ test('detections at or under two metres trigger a strong music reduction', () =>
 
 test('music returns to the selected volume without a distance estimate', () => {
     assert.equal(musicLevelForDistance(null), 1);
+});
+
+test('requires a consistent class and location for three detections', () => {
+    const detection = { x: 100, w: 80, classId: 67 };
+    const first = updateDetectionStability(null, detection, 640);
+    const second = updateDetectionStability(first, detection, 640);
+    const third = updateDetectionStability(second, detection, 640);
+
+    assert.equal(first.stable, false);
+    assert.equal(second.stable, false);
+    assert.equal(third.stable, true);
+});
+
+test('resets stability when the class or detected location changes', () => {
+    const first = updateDetectionStability(
+        null, { x: 100, w: 80, classId: 67 }, 640
+    );
+    const changedClass = updateDetectionStability(
+        first, { x: 100, w: 80, classId: 61 }, 640
+    );
+    const movedLocation = updateDetectionStability(
+        changedClass, { x: 400, w: 80, classId: 61 }, 640
+    );
+
+    assert.equal(changedClass.frames, 1);
+    assert.equal(movedLocation.frames, 1);
+    assert.equal(updateDetectionStability(movedLocation, null, 640).stable, false);
 });

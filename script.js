@@ -7,6 +7,7 @@ const IOU_THRESHOLD = 0.45;
 const DETECTION_INTERVAL_MS = 100;
 const MAX_ERRORS_IN_A_ROW = 5;
 const OBSTACLE_ANNOUNCEMENT_INTERVAL_MS = 5000;
+const OBSTACLE_ALERT_CONFIDENCE = 0.55;
 
 // Beeps speed up as the target gets closer to the centre of the view.
 const BEEP_INTERVAL_CENTRE_MS = 250;
@@ -44,6 +45,7 @@ let session = null;
 let modelError = null;
 let lastObstacleAnnouncementAt = -Infinity;
 let lastAnnouncedObstacle = '';
+let obstacleDetectionStability = null;
 let currentObjectDistance = null;
 let musicDuckFactor = 1;
 let musicSource = null;
@@ -507,10 +509,10 @@ function beepInterval(offset) {
 }
 
 function updateObstacleFeedback(detections, frameHeight) {
-    const centreDetections = detections.filter(detection => {
-        const offset = horizontalOffset(detection, canvas.width);
-        return Math.abs(offset) <= 0.7;
-    });
+    const centreDetections = detections.filter(detection =>
+        detection.score >= OBSTACLE_ALERT_CONFIDENCE &&
+        Math.abs(horizontalOffset(detection, canvas.width)) <= 0.7
+    );
     const closest = centreDetections
         .map(detection => ({
             detection,
@@ -524,6 +526,12 @@ function updateObstacleFeedback(detections, frameHeight) {
         .filter(item => item.distance !== null)
         .sort((a, b) => a.distance - b.distance)[0];
 
+    obstacleDetectionStability = Proximity.updateDetectionStability(
+        obstacleDetectionStability,
+        closest?.detection,
+        canvas.width
+    );
+
     currentObjectDistance = closest?.distance ?? null;
     const musicFactor = closest
         ? Proximity.musicLevelForDistance(currentObjectDistance)
@@ -535,7 +543,7 @@ function updateObstacleFeedback(detections, frameHeight) {
         proximityWarning.hidden = true;
         proximityWarning.textContent = '';
         proximityStatus.textContent = centreDetections.length
-            ? 'Object seen; rough distance unavailable, music lowered'
+            ? 'Object detected; rough distance unavailable'
             : 'No object detected in the centre of view';
         lastAnnouncedObstacle = '';
         return;
@@ -543,19 +551,22 @@ function updateObstacleFeedback(detections, frameHeight) {
 
     const roundedDistance = Math.max(0.5, Math.round(closest.distance * 2) / 2);
     const distanceLabel = `about ${roundedDistance.toFixed(1)} m`;
-    const isClose = closest.distance <= Proximity.MUSIC_DUCK_DISTANCE_METRES;
+    const isClose =
+        closest.distance <= Proximity.MUSIC_DUCK_DISTANCE_METRES &&
+        obstacleDetectionStability.stable;
     proximityWarning.hidden = !isClose;
     proximityWarning.textContent = isClose
-        ? `CLOSE OBJECT: ${closest.className}, about ${closest.distance.toFixed(1)} m. Music reduced.`
+        ? `CLOSE OBJECT: about ${closest.distance.toFixed(1)} m. Music reduced.`
         : '';
     proximityStatus.textContent = isClose
-        ? `Close detection: ${closest.className}, ${distanceLabel}; music reduced (rough estimate)`
-        : `Possible obstacle: ${closest.className}, ${distanceLabel} (rough estimate)`;
+        ? `Close object detected, ${distanceLabel}; music reduced (rough estimate)`
+        : `Object detected, ${distanceLabel} (rough estimate)`;
 
-    const announcementKey = `${closest.className}:${Math.round(roundedDistance)}`;
+    const announcementKey = String(Math.round(roundedDistance));
     const now = performance.now();
     if (
         closest.distance <= 3 &&
+        obstacleDetectionStability.stable &&
         !voiceBusy &&
         announcementKey !== lastAnnouncedObstacle &&
         now - lastObstacleAnnouncementAt >= OBSTACLE_ANNOUNCEMENT_INTERVAL_MS
@@ -563,7 +574,7 @@ function updateObstacleFeedback(detections, frameHeight) {
         lastObstacleAnnouncementAt = now;
         lastAnnouncedObstacle = announcementKey;
         speak(
-            `Possible ${closest.className}, roughly ${roundedDistance.toFixed(1)} metres away. ` +
+            `Possible object roughly ${roundedDistance.toFixed(1)} metres away. ` +
             'Camera estimate only.'
         );
     }

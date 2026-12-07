@@ -76,9 +76,35 @@
         return Math.min(1, 0.2 + recovery * 0.8);
     }
 
+    function updateDetectionStability(previous, detection, frameWidth, requiredFrames = 3) {
+        if (
+            !detection ||
+            !Number.isFinite(frameWidth) ||
+            frameWidth <= 0 ||
+            !Number.isFinite(detection.x) ||
+            !Number.isFinite(detection.w)
+        ) {
+            return { classId: -1, center: 0, frames: 0, stable: false };
+        }
+
+        const center = (detection.x + detection.w / 2) / frameWidth;
+        const sameDetection =
+            previous?.classId === detection.classId &&
+            Math.abs(previous.center - center) <= 0.2;
+        const frames = sameDetection ? previous.frames + 1 : 1;
+
+        return {
+            classId: detection.classId,
+            center,
+            frames,
+            stable: frames >= requiredFrames
+        };
+    }
+
     const api = {
         estimateDistance,
         musicLevelForDistance,
+        updateDetectionStability,
         MUSIC_DUCK_DISTANCE_METRES,
         MIN_MUSIC_FACTOR_NEARBY
     };

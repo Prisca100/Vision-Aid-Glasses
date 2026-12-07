@@ -70,14 +70,17 @@ keys, wallets, earbuds, glasses or ID cards yet. That needs a custom-trained mod
 Both page designs let you choose an audio file stored on the device. Music volume
 is reduced when the detector sees a supported object near the centre of the camera
 view, and restored when it no longer sees one. The app can also announce a
-size-based distance estimate for selected COCO classes.
+size-based distance estimate without speaking a guessed object category.
+Proximity warnings require a higher-confidence detection to remain in a similar
+location for three consecutive frames; object boxes can still include model
+misclassifications.
 
 At an estimated distance of 2 metres or less, music drops to at most 20% of the
 selected level (and can reach 10% at very close range). It fades back toward the
 selected level between 2 and 4 metres. This threshold uses the same rough camera
 estimate described below, not a measured range.
 When the estimate reaches 2 metres or less, both browser layouts display a
-high-contrast **CLOSE OBJECT** warning banner with the estimated class and range.
+high-contrast **CLOSE OBJECT** warning banner with the estimated range.
 
 These are **rough visual estimates**, based on typical object heights and an
 assumed camera field of view. They are not measured distances and can be
