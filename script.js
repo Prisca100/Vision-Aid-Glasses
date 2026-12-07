@@ -6,7 +6,6 @@ const CONF_THRESHOLD = 0.4;
 const IOU_THRESHOLD = 0.45;
 const DETECTION_INTERVAL_MS = 100;
 const MAX_ERRORS_IN_A_ROW = 5;
-const OBSTACLE_ANNOUNCEMENT_INTERVAL_MS = 5000;
 const OBSTACLE_ALERT_CONFIDENCE = 0.55;
 
 // Beeps speed up as the target gets closer to the centre of the view.
@@ -43,9 +42,8 @@ const inputCtx = inputCanvas.getContext('2d', {
 let stream = null;
 let session = null;
 let modelError = null;
-let lastObstacleAnnouncementAt = -Infinity;
-let lastAnnouncedObstacle = '';
 let obstacleDetectionStability = null;
+let frontObjectStability = null;
 let currentObjectDistance = null;
 let musicDuckFactor = 1;
 let musicSource = null;
@@ -55,6 +53,7 @@ let musicGraphFailed = false;
 const music = document.getElementById('walk-music');
 const musicFile = document.getElementById('music-file');
 const musicVolume = document.getElementById('music-volume');
+const detectedObjectStatus = document.getElementById('detected-object-status');
 const proximityStatus = document.getElementById('proximity-status');
 const proximityWarning = document.getElementById('proximity-warning');
 let musicObjectUrl = null;
@@ -138,6 +137,20 @@ async function loadModel() {
 // model.json, which would otherwise give objects the wrong names. It also makes
 // the first real detection faster.
 async function checkModel(newSession) {
+    const inputShape = newSession.inputMetadata[0]?.shape;
+    if (
+        !inputShape ||
+        inputShape.length !== 4 ||
+        inputShape[1] !== 3 ||
+        inputShape[2] !== SIZE ||
+        inputShape[3] !== SIZE
+    ) {
+        throw new Error(
+            `the model input [${inputShape}] doesn't match ` +
+            `${SIZE}x${SIZE} RGB images in model.json`
+        );
+    }
+
     const blank = new ort.Tensor(
         'float32', new Float32Array(3 * SIZE * SIZE), [1, 3, SIZE, SIZE]
     );
@@ -344,6 +357,7 @@ async function detectObjects(id) {
     }
 
     let detections = processOutput(results[session.outputNames[0]], frame);
+    updateDetectionSummary(detections);
     updateObstacleFeedback(detections, frame.height);
     if (CURRENT_TARGET_CLASS !== -1) {
         detections = detections.filter(
@@ -471,10 +485,51 @@ function drawDetections(detections) {
     // 15 px on a 640 px wide video, and the same thickness on screen at any
     // other camera resolution.
     ctx.lineWidth = Math.max(canvas.width, canvas.height) * 15 / 640;
+    const fontSize = Math.max(14, Math.max(canvas.width, canvas.height) * 18 / 640);
+    const labelHeight = fontSize * 1.5;
+    ctx.font = `bold ${fontSize}px Arial`;
 
     for (const d of detections) {
-        ctx.strokeStyle = getClassColor(d.classId);
+        const color = getClassColor(d.classId);
+        ctx.strokeStyle = color;
         ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+        if (d.score < OBSTACLE_ALERT_CONFIDENCE) continue;
+
+        const label = `${CLASS_NAMES[d.classId]} ${(d.score * 100).toFixed(0)}%`;
+        const labelWidth = ctx.measureText(label).width + fontSize;
+        const labelX = Math.max(0, Math.min(d.x, canvas.width - labelWidth));
+        const labelY = Math.max(labelHeight, d.y);
+        ctx.fillStyle = color;
+        ctx.fillRect(labelX, labelY - labelHeight, labelWidth, labelHeight);
+        ctx.fillStyle = '#000';
+        ctx.fillText(label, labelX + fontSize / 2, labelY - fontSize / 4);
+    }
+}
+
+function updateDetectionSummary(detections) {
+    const frontDetections = detections
+        .filter(detection =>
+            detection.score >= OBSTACLE_ALERT_CONFIDENCE &&
+            Math.abs(horizontalOffset(detection, canvas.width)) <= 0.7
+        )
+        .sort((a, b) => b.score - a.score);
+    const bestDetection = frontDetections[0];
+
+    frontObjectStability = Proximity.updateDetectionStability(
+        frontObjectStability,
+        bestDetection,
+        canvas.width
+    );
+
+    if (!bestDetection) {
+        detectedObjectStatus.textContent = 'No clear object detected in front.';
+    } else if (!frontObjectStability.stable) {
+        detectedObjectStatus.textContent = 'Confirming object in front...';
+    } else {
+        detectedObjectStatus.textContent =
+            `In front: ${CLASS_NAMES[bestDetection.classId]} ` +
+            `(${(bestDetection.score * 100).toFixed(0)}% confidence)`;
     }
 }
 
@@ -545,7 +600,6 @@ function updateObstacleFeedback(detections, frameHeight) {
         proximityStatus.textContent = centreDetections.length
             ? 'Object detected; rough distance unavailable'
             : 'No object detected in the centre of view';
-        lastAnnouncedObstacle = '';
         return;
     }
 
@@ -562,22 +616,6 @@ function updateObstacleFeedback(detections, frameHeight) {
         ? `Close object detected, ${distanceLabel}; music reduced (rough estimate)`
         : `Object detected, ${distanceLabel} (rough estimate)`;
 
-    const announcementKey = String(Math.round(roundedDistance));
-    const now = performance.now();
-    if (
-        closest.distance <= 3 &&
-        obstacleDetectionStability.stable &&
-        !voiceBusy &&
-        announcementKey !== lastAnnouncedObstacle &&
-        now - lastObstacleAnnouncementAt >= OBSTACLE_ANNOUNCEMENT_INTERVAL_MS
-    ) {
-        lastObstacleAnnouncementAt = now;
-        lastAnnouncedObstacle = announcementKey;
-        speak(
-            `Possible object roughly ${roundedDistance.toFixed(1)} metres away. ` +
-            'Camera estimate only.'
-        );
-    }
 }
 
 // Says "Found ..." when the target comes into view, then beeps from its

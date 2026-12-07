@@ -1,6 +1,6 @@
 {
   "file": "yolo11n.onnx",
-  "inputSize": 320,
+  "inputSize": 480,
   "classes": [
     "person",
     "bicycle",

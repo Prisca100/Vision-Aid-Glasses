@@ -62,18 +62,25 @@ Depending on the browser, speech recognition may send your voice to an online
 service. The computer's microphone option sends it to Google. Gemini only gets the
 text of requests that don't simply name an object.
 
-The current model knows the 80 objects listed in `model.json`. It **can't** find
-keys, wallets, earbuds, glasses or ID cards yet. That needs a custom-trained model.
+The current model knows the 80 objects listed in `model.json`. The bundled YOLO11n
+weights are still the pretrained COCO model, but are now exported at 480x480
+instead of 320x320 to retain more detail for smaller objects. Both pages show
+per-box class/confidence labels and a stable, center-view "In front" readout.
+The model can still misclassify objects; better detection of project-specific
+items such as keys, wallets, earbuds, glasses or ID cards requires labeled
+training data and a custom-trained model.
 
 ## Walk audio and rough visual distance
 
 Both page designs let you choose an audio file stored on the device. Music volume
 is reduced when the detector sees a supported object near the centre of the camera
-view, and restored when it no longer sees one. The app can also announce a
-size-based distance estimate without speaking a guessed object category.
+view, and restored when it no longer sees one. The app can show a size-based
+distance estimate on screen without speaking a guessed object category.
 Proximity warnings require a higher-confidence detection to remain in a similar
 location for three consecutive frames; object boxes can still include model
 misclassifications.
+Automatic proximity distance alerts are visual only; spoken class guidance is
+limited to an object the user explicitly selected with Voice Find.
 
 At an estimated distance of 2 metres or less, music drops to at most 20% of the
 selected level (and can reach 10% at very close range). It fades back toward the

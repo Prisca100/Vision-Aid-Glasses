@@ -111,6 +111,7 @@
         #walk-audio-panel label { display: block; margin-bottom: 6px; }
         #walk-music { width: 100%; height: 34px; }
         #music-volume { width: 100%; }
+        #detected-object-status { margin-top: 6px; color: #fff; font-weight: 700; }
         #proximity-status { margin-top: 6px; color: #ffe08a; }
         #distance-warning { margin-top: 4px; color: #ffb4a9; font-size: 11px; }
         #proximity-warning {
@@ -171,6 +172,9 @@
                 <audio id="walk-music" controls preload="none"></audio>
                 <label for="music-volume">Music volume</label>
                 <input id="music-volume" type="range" min="0" max="1" step="0.05" value="0.7">
+                <p id="detected-object-status" aria-live="off">
+                    Waiting for a clear object detection.
+                </p>
                 <p id="proximity-status" role="status" aria-live="polite">
                     Start the camera to estimate nearby objects.
                 </p>

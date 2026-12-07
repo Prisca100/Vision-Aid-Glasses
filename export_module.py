@@ -18,14 +18,14 @@ ROOT = Path(__file__).resolve().parent
 def write_model_info(file_name: str, image_size: int, class_names: list[str]) -> None:
     info = {"file": file_name, "inputSize": image_size, "classes": class_names}
     (ROOT / "model.json").write_text(
-        json.dumps(info, indent=2) + "\n", encoding="utf-8", newline="\n"
+        json.dumps(info, indent=2) + "\n", encoding="utf-8"
     )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export a YOLO model for the web app.")
     parser.add_argument("weights", nargs="?", default=str(ROOT / "yolo11n.pt"))
-    parser.add_argument("--imgsz", type=int, default=320, help="must be a multiple of 32")
+    parser.add_argument("--imgsz", type=int, default=480, help="must be a multiple of 32")
     args = parser.parse_args()
 
     from ultralytics import YOLO
