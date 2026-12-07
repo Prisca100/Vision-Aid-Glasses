@@ -231,8 +231,8 @@ final class LiDARDepthModel: NSObject, ObservableObject {
         switch orientation {
         case .portrait: return .right
         case .portraitUpsideDown: return .left
-        case .landscapeLeft: return .up
-        case .landscapeRight: return .down
+        case .landscapeLeft: return .down
+        case .landscapeRight: return .up
         default: return .right
         }
     }
