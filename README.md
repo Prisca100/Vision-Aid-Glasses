@@ -65,7 +65,8 @@ text of requests that don't simply name an object.
 The current model knows the 80 objects listed in `model.json`. The bundled YOLO11n
 weights are still the pretrained COCO model, but are now exported at 480x480
 instead of 320x320 to retain more detail for smaller objects. Both pages show
-per-box class/confidence labels and a stable, center-view "In front" readout.
+per-box class labels without confidence percentages and a stable, center-view
+"In front" readout.
 The model can still misclassify objects; better detection of project-specific
 items such as keys, wallets, earbuds, glasses or ID cards requires labeled
 training data and a custom-trained model.
