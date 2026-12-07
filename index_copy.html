@@ -242,6 +242,49 @@
             font-size: 12px;
         }
 
+        #walk-audio-panel {
+            position: fixed;
+            left: 50%;
+            bottom: max(78px, calc(env(safe-area-inset-bottom) + 72px));
+            transform: translateX(-50%);
+            z-index: 90;
+            width: min(94vw, 460px);
+            padding: 10px 14px;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 14px;
+            background: rgba(15, 15, 15, 0.88);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            text-align: left;
+            font-size: 12px;
+        }
+
+        #walk-audio-panel label { display: block; margin: 4px 0; }
+        #music-file { max-width: 100%; font-size: 11px; }
+        #walk-music { width: 100%; height: 32px; }
+        #music-volume { width: 100%; }
+        #proximity-status { margin-top: 4px; color: #ffe08a; }
+        #distance-warning { margin-top: 4px; color: #ffb4a9; line-height: 1.3; }
+        #proximity-warning {
+            position: fixed;
+            top: max(52px, calc(env(safe-area-inset-top) + 44px));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 120;
+            width: min(94vw, 560px);
+            padding: 14px 18px;
+            border: 2px solid #fff;
+            border-radius: 14px;
+            background: #b42318;
+            color: #fff;
+            font-size: clamp(17px, 3vw, 24px);
+            font-weight: 800;
+            line-height: 1.3;
+            text-align: center;
+            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.75);
+        }
+        #proximity-warning[hidden] { display: none; }
+
         @media (orientation: portrait) {
             #rotate-prompt.show {
                 display: flex;
@@ -285,6 +328,7 @@
             <canvas id="right-eye"></canvas>
         </div>
     </div>
+    <div id="proximity-warning" role="alert" aria-live="assertive" hidden></div>
 
     <!-- Bottom Floating Camera Dock -->
     <div id="controls">
@@ -301,6 +345,20 @@
             VR Fullscreen
         </button>
     </div>
+
+    <section id="walk-audio-panel" aria-label="Walk audio and obstacle estimate">
+        <label for="music-file">Walk music (audio file on this device)</label>
+        <input id="music-file" type="file" accept="audio/*">
+        <audio id="walk-music" controls preload="none"></audio>
+        <label for="music-volume">Music volume</label>
+        <input id="music-volume" type="range" min="0" max="1" step="0.05" value="0.7">
+        <p id="proximity-status" role="status" aria-live="polite">
+            Start the camera to estimate nearby objects.
+        </p>
+        <p id="distance-warning">
+            Rough camera-only estimate—not a distance sensor or safe-walking aid.
+        </p>
+    </section>
 
     <!-- Lightweight UI Helper (Tap screen to toggle HUD, sync status indicator) -->
     <script>
@@ -320,6 +378,7 @@
         });
     </script>
 
+    <script src="./proximity.js"></script>
     <script src="./script.js"></script>
     <script src="./voiceControls.js"></script>
     <script src="./screenControls.js"></script>

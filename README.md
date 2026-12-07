@@ -65,6 +65,63 @@ text of requests that don't simply name an object.
 The current model knows the 80 objects listed in `model.json`. It **can't** find
 keys, wallets, earbuds, glasses or ID cards yet. That needs a custom-trained model.
 
+## Walk audio and rough visual distance
+
+Both page designs let you choose an audio file stored on the device. Music volume
+is reduced when the detector sees a supported object near the centre of the camera
+view, and restored when it no longer sees one. The app can also announce a
+size-based distance estimate for selected COCO classes.
+
+At an estimated distance of 2 metres or less, music drops to at most 20% of the
+selected level (and can reach 10% at very close range). It fades back toward the
+selected level between 2 and 4 metres. This threshold uses the same rough camera
+estimate described below, not a measured range.
+When the estimate reaches 2 metres or less, both browser layouts display a
+high-contrast **CLOSE OBJECT** warning banner with the estimated class and range.
+
+These are **rough visual estimates**, based on typical object heights and an
+assumed camera field of view. They are not measured distances and can be
+substantially wrong for objects with unusual sizes, camera angles, or framing.
+The app has no depth sensor, does not know whether an object is in the walking
+path, and must not be used to avoid obstacles or navigate. Use a trained mobility
+aid and appropriate supervision during any demonstration.
+
+For a demo, run the app on `localhost`, choose an audio file from the device,
+start the camera, then play the track. A supported object near the centre of the
+view lowers the music and may be announced when its estimated distance is within
+about 3 metres. Use a stationary, controlled setup rather than walking through
+an active space.
+
+## Native depth-camera prototypes
+
+The native projects use real depth frames when supported:
+
+- **iOS:** `ios/` uses ARKit `sceneDepth`. It requires an iPhone or iPad with
+  LiDAR and a full Xcode installation. Install XcodeGen (`brew install xcodegen`),
+  then run:
+
+  ```
+  cd ios
+  xcodegen generate
+  open VisionAidDepth.xcodeproj
+  ```
+
+  Select a LiDAR-capable iPhone Pro/iPad Pro as the run destination and run from
+  Xcode. Simulator cameras do not provide LiDAR depth.
+- **Android:** `android/` uses the ARCore Depth API. Open the `android/` folder in
+  Android Studio, allow Gradle sync, then run the `app` configuration on a
+  device listed as supporting the ARCore Depth API. Some supported Android
+  devices estimate depth from camera motion; ARCore depth does not mean the phone
+  has LiDAR.
+
+Both apps show the camera preview, estimate the distance to visible surfaces in
+the centre region from real depth frames, smooth readings over several frames,
+and duck a user-selected local music file to at most 20% at 2 metres or closer.
+They do not yet run the web app's YOLO
+model to label those surfaces as people, chairs, or other object classes. They
+are prototypes for controlled demonstrations, not mobility aids or safe
+navigation systems.
+
 ## Using your own model
 
 ```
@@ -93,6 +150,7 @@ The app needs the standard YOLO11 output. Models exported with `end2end` or
 | `script.js` | Camera, object detection, beeps and speech |
 | `voiceControls.js` | Voice commands |
 | `screenControls.js` | Right-eye view, fullscreen and tap to talk |
+| `proximity.js` | Rough camera-only distance estimate and music ducking curve |
 | `server.py` | Serves the app and its voice commands |
 | `language_control.py` | Gemini and the computer's microphone |
 | `export_module.py` | Exports a model and writes `model.json` |

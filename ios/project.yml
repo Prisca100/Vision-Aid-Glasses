@@ -1,0 +1,23 @@
+name: VisionAidDepth
+options:
+  bundleIdPrefix: org.visionaid
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  VisionAidDepth:
+    type: application
+    platform: iOS
+    sources:
+      - path: VisionAidDepth
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.visionaid.depth
+        INFOPLIST_KEY_CFBundleDisplayName: Vision Aid Depth
+        INFOPLIST_KEY_NSCameraUsageDescription: Camera frames and LiDAR depth are processed on this device to estimate the nearest visible surface.
+        INFOPLIST_KEY_UIRequiredDeviceCapabilities: arkit
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"

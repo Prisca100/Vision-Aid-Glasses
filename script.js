@@ -6,6 +6,7 @@ const CONF_THRESHOLD = 0.4;
 const IOU_THRESHOLD = 0.45;
 const DETECTION_INTERVAL_MS = 100;
 const MAX_ERRORS_IN_A_ROW = 5;
+const OBSTACLE_ANNOUNCEMENT_INTERVAL_MS = 5000;
 
 // Beeps speed up as the target gets closer to the centre of the view.
 const BEEP_INTERVAL_CENTRE_MS = 250;
@@ -41,6 +42,21 @@ const inputCtx = inputCanvas.getContext('2d', {
 let stream = null;
 let session = null;
 let modelError = null;
+let lastObstacleAnnouncementAt = -Infinity;
+let lastAnnouncedObstacle = '';
+let currentObjectDistance = null;
+let musicDuckFactor = 1;
+let musicSource = null;
+let musicGain = null;
+let musicGraphFailed = false;
+
+const music = document.getElementById('walk-music');
+const musicFile = document.getElementById('music-file');
+const musicVolume = document.getElementById('music-volume');
+const proximityStatus = document.getElementById('proximity-status');
+const proximityWarning = document.getElementById('proximity-warning');
+let musicObjectUrl = null;
+music.volume = Number(musicVolume.value);
 
 
 // ---------- Status and buttons ----------
@@ -194,6 +210,10 @@ async function startCamera() {
 
 function stopCamera() {
     stopDetection();
+    currentObjectDistance = null;
+    musicDuckFactor = 1;
+    setMusicOutputVolume(Number(musicVolume.value));
+    proximityStatus.textContent = 'Start the camera to estimate nearby objects.';
     if (stream) {
         // Calling stop() ourselves does not fire the 'ended' event.
         stream.getTracks().forEach(track => track.stop());
@@ -322,6 +342,7 @@ async function detectObjects(id) {
     }
 
     let detections = processOutput(results[session.outputNames[0]], frame);
+    updateObstacleFeedback(detections, frame.height);
     if (CURRENT_TARGET_CLASS !== -1) {
         detections = detections.filter(
             d => d.classId === CURRENT_TARGET_CLASS
@@ -485,6 +506,69 @@ function beepInterval(offset) {
         Math.abs(offset) * (BEEP_INTERVAL_EDGE_MS - BEEP_INTERVAL_CENTRE_MS);
 }
 
+function updateObstacleFeedback(detections, frameHeight) {
+    const centreDetections = detections.filter(detection => {
+        const offset = horizontalOffset(detection, canvas.width);
+        return Math.abs(offset) <= 0.7;
+    });
+    const closest = centreDetections
+        .map(detection => ({
+            detection,
+            className: CLASS_NAMES[detection.classId],
+            distance: Proximity.estimateDistance(
+                detection,
+                CLASS_NAMES[detection.classId],
+                frameHeight
+            )
+        }))
+        .filter(item => item.distance !== null)
+        .sort((a, b) => a.distance - b.distance)[0];
+
+    currentObjectDistance = closest?.distance ?? null;
+    const musicFactor = closest
+        ? Proximity.musicLevelForDistance(currentObjectDistance)
+        : centreDetections.length ? 0.65 : 1;
+    musicDuckFactor = musicFactor;
+    setMusicOutputVolume(Number(musicVolume.value) * musicDuckFactor);
+
+    if (!closest) {
+        proximityWarning.hidden = true;
+        proximityWarning.textContent = '';
+        proximityStatus.textContent = centreDetections.length
+            ? 'Object seen; rough distance unavailable, music lowered'
+            : 'No object detected in the centre of view';
+        lastAnnouncedObstacle = '';
+        return;
+    }
+
+    const roundedDistance = Math.max(0.5, Math.round(closest.distance * 2) / 2);
+    const distanceLabel = `about ${roundedDistance.toFixed(1)} m`;
+    const isClose = closest.distance <= Proximity.MUSIC_DUCK_DISTANCE_METRES;
+    proximityWarning.hidden = !isClose;
+    proximityWarning.textContent = isClose
+        ? `CLOSE OBJECT: ${closest.className}, about ${closest.distance.toFixed(1)} m. Music reduced.`
+        : '';
+    proximityStatus.textContent = isClose
+        ? `Close detection: ${closest.className}, ${distanceLabel}; music reduced (rough estimate)`
+        : `Possible obstacle: ${closest.className}, ${distanceLabel} (rough estimate)`;
+
+    const announcementKey = `${closest.className}:${Math.round(roundedDistance)}`;
+    const now = performance.now();
+    if (
+        closest.distance <= 3 &&
+        !voiceBusy &&
+        announcementKey !== lastAnnouncedObstacle &&
+        now - lastObstacleAnnouncementAt >= OBSTACLE_ANNOUNCEMENT_INTERVAL_MS
+    ) {
+        lastObstacleAnnouncementAt = now;
+        lastAnnouncedObstacle = announcementKey;
+        speak(
+            `Possible ${closest.className}, roughly ${roundedDistance.toFixed(1)} metres away. ` +
+            'Camera estimate only.'
+        );
+    }
+}
+
 // Says "Found ..." when the target comes into view, then beeps from its
 // direction, faster the closer it is to the centre.
 function guideToTarget(detections) {
@@ -526,11 +610,62 @@ function getAudioContext() {
 // Browsers block sound until the user taps something, so the buttons call this.
 function unlockAudio() {
     try {
-        getAudioContext();
+        connectMusicAudio();
     } catch (error) {
         console.warn('Sound is not available:', error);
     }
 }
+
+function connectMusicAudio() {
+    const audio = getAudioContext();
+    if (!musicSource && !musicGraphFailed) {
+        try {
+            musicSource = audio.createMediaElementSource(music);
+            musicGain = audio.createGain();
+            musicSource.connect(musicGain);
+            musicGain.connect(audio.destination);
+            music.volume = 1;
+        } catch (error) {
+            musicGraphFailed = true;
+            if (musicSource) {
+                musicSource.connect(audio.destination);
+            }
+            console.warn('Music volume automation is unavailable:', error);
+        }
+    }
+    setMusicOutputVolume(Number(musicVolume.value) * musicDuckFactor);
+}
+
+function setMusicOutputVolume(volume) {
+    const level = Math.max(0, Math.min(1, volume));
+    if (musicGain && audioCtx?.state !== 'closed') {
+        musicGain.gain.setTargetAtTime(level, audioCtx.currentTime, 0.15);
+    } else {
+        music.volume = level;
+    }
+}
+
+musicFile.addEventListener('change', () => {
+    const file = musicFile.files?.[0];
+    if (!file) return;
+
+    if (musicObjectUrl) URL.revokeObjectURL(musicObjectUrl);
+    musicObjectUrl = URL.createObjectURL(file);
+    music.src = musicObjectUrl;
+    music.load();
+    proximityStatus.textContent = `Loaded ${file.name}. Start playback when ready.`;
+});
+
+musicVolume.addEventListener('input', () => {
+    const hasUnrangedObject =
+        proximityStatus.textContent.startsWith('Object seen;');
+    musicDuckFactor = currentObjectDistance === null && hasUnrangedObject
+        ? 0.65
+        : Proximity.musicLevelForDistance(currentObjectDistance);
+    setMusicOutputVolume(Number(musicVolume.value) * musicDuckFactor);
+});
+
+music.addEventListener('play', unlockAudio);
 
 // direction: -1 = left ear, 0 = both ears, 1 = right ear.
 function playBeep(direction = 0) {
