@@ -1,8 +1,8 @@
 import ARKit
 import Combine
+import CoreImage
 import CoreML
 import ImageIO
-import SceneKit
 import SwiftUI
 import UIKit
 import Vision
@@ -11,10 +11,14 @@ import Vision
 final class LiDARDepthModel: NSObject, ObservableObject {
     @Published private(set) var distance: Float?
     @Published private(set) var detectedObject: String?
+    @Published private(set) var cameraImage: UIImage?
     @Published private(set) var status = "Starting depth camera..."
 
-    private weak var sceneView: ARSCNView?
+    private let session = ARSession()
+    private let imageContext = CIContext()
     private var recentDistances: [Float] = []
+    private var lastPreviewAt = -Double.infinity
+    private var hasStarted = false
     private let visionQueue = DispatchQueue(
         label: "org.visionaid.depth.object-detection",
         qos: .userInitiated
@@ -25,12 +29,10 @@ final class LiDARDepthModel: NSObject, ObservableObject {
     private var candidateCenter = CGPoint.zero
     private var candidateFrames = 0
 
-    func attach(to view: ARSCNView) {
-        guard sceneView !== view else { return }
-        sceneView = view
-        view.delegate = nil
-        view.session.delegate = self
-        view.automaticallyUpdatesLighting = false
+    func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        session.delegate = self
 
         guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
             status = "LiDAR scene depth is unavailable on this iPhone."
@@ -38,13 +40,14 @@ final class LiDARDepthModel: NSObject, ObservableObject {
         }
         let configuration = ARWorldTrackingConfiguration()
         configuration.frameSemantics.insert(.sceneDepth)
-        view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+        session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         status = "LiDAR depth active. Camera and depth are processed on this device."
         loadObjectDetector()
     }
 
     func stop() {
-        sceneView?.session.pause()
+        session.pause()
+        hasStarted = false
     }
 
     func setStatus(_ message: String) {
@@ -52,6 +55,7 @@ final class LiDARDepthModel: NSObject, ObservableObject {
     }
 
     private func updateDepth(_ frame: ARFrame) {
+        updateCameraImage(frame)
         detectObject(in: frame)
 
         guard let depthData = frame.sceneDepth else {
@@ -134,6 +138,17 @@ final class LiDARDepthModel: NSObject, ObservableObject {
 
     }
 
+    private func updateCameraImage(_ frame: ARFrame) {
+        guard frame.timestamp - lastPreviewAt >= 1.0 / 15 else { return }
+        lastPreviewAt = frame.timestamp
+
+        let image = CIImage(cvPixelBuffer: frame.capturedImage).oriented(imageOrientation)
+        guard let cgImage = imageContext.createCGImage(image, from: image.extent) else {
+            return
+        }
+        cameraImage = UIImage(cgImage: cgImage)
+    }
+
     private func loadObjectDetector() {
         guard let packageURL = Bundle.main.url(
             forResource: "yolo11n",
@@ -209,7 +224,11 @@ final class LiDARDepthModel: NSObject, ObservableObject {
     }
 
     private var imageOrientation: CGImagePropertyOrientation {
-        switch sceneView?.window?.windowScene?.interfaceOrientation {
+        let orientation = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .interfaceOrientation
+        switch orientation {
         case .portrait: return .right
         case .portraitUpsideDown: return .left
         case .landscapeLeft: return .up
@@ -257,20 +276,5 @@ extension LiDARDepthModel: ARSessionDelegate {
         Task { @MainActor [weak self] in
             self?.status = "ARKit error: \(error.localizedDescription)"
         }
-    }
-}
-
-struct LiDARCameraView: UIViewRepresentable {
-    @ObservedObject var model: LiDARDepthModel
-
-    func makeUIView(context: Context) -> ARSCNView {
-        let view = ARSCNView(frame: .zero)
-        view.scene = SCNScene()
-        model.attach(to: view)
-        return view
-    }
-
-    func updateUIView(_ uiView: ARSCNView, context: Context) {
-        model.attach(to: uiView)
     }
 }

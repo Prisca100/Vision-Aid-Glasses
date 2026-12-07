@@ -125,9 +125,10 @@ The native projects use real depth frames when supported:
   Connect the iPhone 16 Pro by USB, unlock it, select it as the run destination,
   choose your Apple Development team under **Signing & Capabilities**, accept
   the Developer Mode prompt on the phone if asked, then press Run. Simulator
-  cameras do not provide LiDAR depth. The app displays stable object labels and
-  a separate LiDAR surface-distance warning; LiDAR does not identify which
-  object produced the depth reading.
+  cameras do not provide LiDAR depth. The camera view is duplicated side by
+  side for a headset; it is not true stereoscopic depth. Compact surface-distance
+  indicators stay at the top of each eye, and music controls and the safety note
+  are in a sheet instead of covering the camera.
 - **Android:** `android/` uses the ARCore Depth API. Open the `android/` folder in
   Android Studio, allow Gradle sync, then run the `app` configuration on a
   device listed as supporting the ARCore Depth API. Some supported Android

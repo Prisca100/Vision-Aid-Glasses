@@ -18,11 +18,17 @@ targets:
       - path: VisionAidDepth/Resources/yolo11n.mlpackage
         buildPhase: resources
         type: folder
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Vision Aid Depth
+        NSCameraUsageDescription: Camera frames and LiDAR depth are processed on this device to estimate the nearest visible surface.
+        UIRequiredDeviceCapabilities:
+          - arkit
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.visionaid.depth
-        INFOPLIST_KEY_CFBundleDisplayName: Vision Aid Depth
-        INFOPLIST_KEY_NSCameraUsageDescription: Camera frames and LiDAR depth are processed on this device to estimate the nearest visible surface.
-        INFOPLIST_KEY_UIRequiredDeviceCapabilities: arkit
-        GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1"

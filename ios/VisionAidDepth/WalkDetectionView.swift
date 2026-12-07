@@ -7,111 +7,50 @@ struct WalkDetectionView: View {
     @State private var audioPlayer: AVAudioPlayer?
     @State private var selectedAudioName = "No music selected"
     @State private var baseVolume: Double = 0.7
+    @State private var showingMusicControls = false
     @State private var showingAudioPicker = false
     @State private var audioAccessURL: URL?
 
     var body: some View {
-        ZStack {
-            LiDARCameraView(model: depth)
-                .ignoresSafeArea()
+        GeometryReader { geometry in
+            let eyeWidth = geometry.size.width / 2
+            ZStack {
+                Color.black
 
-            VStack(spacing: 10) {
-                if let distance = depth.distance, distance <= 2 {
-                    Text(String(format: "CLOSE SURFACE  ·  %.1f m", distance))
-                        .font(.system(size: 24, weight: .heavy, design: .rounded))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 14)
-                        .background(.red.opacity(0.94), in: RoundedRectangle(cornerRadius: 14))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(.white, lineWidth: 3)
-                        }
-                        .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 0) {
+                    cameraEye(width: eyeWidth, height: geometry.size.height)
+                    cameraEye(width: eyeWidth, height: geometry.size.height)
                 }
 
-                Text(depth.distance.map {
-                    String(format: "Surface ahead: %.1f m", $0)
-                } ?? "Depth unavailable")
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.black.opacity(0.8), in: Capsule())
+                Rectangle()
+                    .fill(.white.opacity(0.35))
+                    .frame(width: 1)
+                    .allowsHitTesting(false)
 
-                if let detectedObject = depth.detectedObject {
-                    Text("IN FRONT: \(detectedObject.uppercased())")
-                        .font(.system(size: 24, weight: .heavy, design: .rounded))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
-                        .background(.blue.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(.white, lineWidth: 2)
-                        }
+                HStack(spacing: 0) {
+                    musicButton.frame(width: eyeWidth)
+                    musicButton.frame(width: eyeWidth)
                 }
-
-                Text(depth.status)
-                    .font(.footnote.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, max(geometry.safeAreaInsets.bottom, 12) + 10)
             }
-            .foregroundStyle(.white)
-            .padding(.top, 60)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .allowsHitTesting(false)
-
-            VStack(spacing: 16) {
-                Text("Vision Aid Walk")
-                    .font(.title2.bold())
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(selectedAudioName)
-                        .lineLimit(1)
-                    HStack {
-                        Button(audioPlayer?.isPlaying == true ? "Pause music" : "Play music") {
-                            toggleMusic()
-                        }
-                        .disabled(audioPlayer == nil)
-
-                        Button("Choose music") {
-                            showingAudioPicker = true
-                        }
-                    }
-
-                    HStack {
-                        Text("Volume")
-                        Slider(value: $baseVolume, in: 0...1)
-                            .onChange(of: baseVolume) { _ in
-                                updateMusicVolume()
-                            }
-                    }
-                    Text("At 2 m or closer, music drops to 2% or less of the selected level.")
-                        .font(.footnote)
-                }
-                .padding()
-                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
-
-                Text("LiDAR measures camera-to-surface distance; it does not identify objects or guarantee what is in your walking path. This prototype is not a mobility aid.")
-                    .font(.footnote)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-            }
-            .padding()
-            .foregroundStyle(.white)
-            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 20))
-            .padding()
-            .frame(maxHeight: .infinity, alignment: .bottom)
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
-        .fileImporter(
-            isPresented: $showingAudioPicker,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: false,
-            onCompletion: loadAudio
-        )
+        .statusBarHidden(true)
+        .onAppear(perform: depth.start)
+        .sheet(isPresented: $showingMusicControls) {
+            musicControls
+                .fileImporter(
+                    isPresented: $showingAudioPicker,
+                    allowedContentTypes: [.audio],
+                    allowsMultipleSelection: false,
+                    onCompletion: loadAudio
+                )
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
         .onChange(of: depth.distance) { _ in
             updateMusicVolume()
         }
@@ -122,6 +61,123 @@ struct WalkDetectionView: View {
             }
             depth.stop()
         }
+    }
+
+    private var musicButton: some View {
+        Button {
+            showingMusicControls = true
+        } label: {
+            Image(systemName: "music.note")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.black.opacity(0.7), in: Circle())
+                .overlay {
+                    Circle().stroke(.white.opacity(0.7), lineWidth: 1)
+                }
+        }
+        .accessibilityLabel("Music controls")
+    }
+
+    private func cameraEye(width: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            Color.black
+
+            if let cameraImage = depth.cameraImage {
+                Image(uiImage: cameraImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
+            }
+
+            VStack(spacing: 5) {
+                if let distance = depth.distance {
+                    Text(distance <= 2
+                         ? String(format: "CLOSE SURFACE · %.1f m", distance)
+                         : String(format: "SURFACE · %.1f m", distance))
+                        .font(.system(size: 14, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            (distance <= 2 ? Color.red : Color.black.opacity(0.7)),
+                            in: Capsule()
+                        )
+                }
+
+                if depth.detectedObject != nil {
+                    Text("OBJECT DETECTED")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.7), in: Capsule())
+                }
+
+                if let status = visibleError {
+                    Text(status)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(6)
+                        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.top, 12)
+            .padding(.horizontal, 4)
+        }
+        .frame(width: width, height: height)
+        .clipped()
+    }
+
+    private var musicControls: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Music")
+                .font(.title2.bold())
+
+            Text(selectedAudioName)
+                .lineLimit(1)
+
+            HStack(spacing: 12) {
+                Button("Choose music") {
+                    showingAudioPicker = true
+                }
+
+                Button(audioPlayer?.isPlaying == true ? "Pause" : "Play") {
+                    toggleMusic()
+                }
+                .disabled(audioPlayer == nil)
+            }
+
+            HStack {
+                Text("Volume")
+                Slider(value: $baseVolume, in: 0...1)
+                    .onChange(of: baseVolume) { _ in
+                        updateMusicVolume()
+                    }
+            }
+
+            Text("LiDAR reports camera-to-surface distance, not a verified obstacle or safe path. Music drops sharply near surfaces.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(24)
+    }
+
+    private var visibleError: String? {
+        let status = depth.status
+        let lowercased = status.lowercased()
+        guard
+            lowercased.contains("error") ||
+            lowercased.contains("unavailable") ||
+            lowercased.contains("missing") ||
+            lowercased.contains("could not") ||
+            lowercased.contains("unsupported")
+        else {
+            return nil
+        }
+        return status
     }
 
     private func loadAudio(_ result: Result<[URL], Error>) {
