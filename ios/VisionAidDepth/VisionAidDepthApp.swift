@@ -4,7 +4,7 @@ import SwiftUI
 struct VisionAidDepthApp: App {
     var body: some Scene {
         WindowGroup {
-            WalkDetectionView()
+            SetupView()
         }
     }
 }

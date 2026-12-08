@@ -16,6 +16,7 @@ struct DetectedObjectBox {
 final class LiDARDepthModel: NSObject, ObservableObject {
     @Published private(set) var distance: Float?
     @Published private(set) var detectedObject: String?
+    @Published private(set) var detectedObjectDistance: Float?
     @Published private(set) var objectBoxes: [DetectedObjectBox] = []
     @Published private(set) var cameraImage: UIImage?
     @Published private(set) var status = "Starting depth camera..."
@@ -32,12 +33,23 @@ final class LiDARDepthModel: NSObject, ObservableObject {
     private var visionRequest: VNCoreMLRequest?
     private var lastObjectRequestAt = -Double.infinity
     private var candidateClass: String?
+    private var candidateBounds: CGRect?
     private var candidateCenter = CGPoint.zero
     private var candidateFrames = 0
+    private var recentObjectDistances: [Float] = []
 
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
+        distance = nil
+        detectedObject = nil
+        detectedObjectDistance = nil
+        objectBoxes = []
+        recentDistances.removeAll(keepingCapacity: true)
+        recentObjectDistances.removeAll(keepingCapacity: true)
+        candidateClass = nil
+        candidateBounds = nil
+        candidateFrames = 0
         session.delegate = self
 
         guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
@@ -66,6 +78,8 @@ final class LiDARDepthModel: NSObject, ObservableObject {
 
         guard let depthData = frame.sceneDepth else {
             distance = nil
+            detectedObjectDistance = nil
+            recentObjectDistances.removeAll(keepingCapacity: true)
             status = "No depth data in the current camera frame."
             return
         }
@@ -79,6 +93,8 @@ final class LiDARDepthModel: NSObject, ObservableObject {
             CVPixelBufferGetPixelFormatType(depthMap) == kCVPixelFormatType_DepthFloat32
         else {
             distance = nil
+            detectedObjectDistance = nil
+            recentObjectDistances.removeAll(keepingCapacity: true)
             status = "The phone returned an unsupported depth format."
             return
         }
@@ -126,9 +142,22 @@ final class LiDARDepthModel: NSObject, ObservableObject {
             }
         }
 
+        updateDetectedObjectDistance(
+            depthBase: baseAddress,
+            confidenceBase: confidenceBase,
+            depthWidth: width,
+            depthHeight: height,
+            depthBytesPerRow: bytesPerRow,
+            confidenceWidth: confidenceWidth,
+            confidenceHeight: confidenceHeight,
+            confidenceBytesPerRow: confidenceBytesPerRow
+        )
+
         guard !samples.isEmpty else {
             recentDistances.removeAll(keepingCapacity: true)
             distance = nil
+            recentObjectDistances.removeAll(keepingCapacity: true)
+            detectedObjectDistance = nil
             status = "Depth is unavailable in the center viewing area."
             return
         }
@@ -236,6 +265,7 @@ final class LiDARDepthModel: NSObject, ObservableObject {
             } catch {
                 DispatchQueue.main.async {
                     self?.objectBoxes = []
+                    self?.updateObjectCandidate(nil)
                     self?.status = "Object detection error: \(error.localizedDescription)"
                 }
             }
@@ -256,14 +286,129 @@ final class LiDARDepthModel: NSObject, ObservableObject {
         }
     }
 
+    private func updateDetectedObjectDistance(
+        depthBase: UnsafeMutableRawPointer,
+        confidenceBase: UnsafeMutableRawPointer?,
+        depthWidth: Int,
+        depthHeight: Int,
+        depthBytesPerRow: Int,
+        confidenceWidth: Int,
+        confidenceHeight: Int,
+        confidenceBytesPerRow: Int
+    ) {
+        guard detectedObject != nil, let candidateBounds else {
+            recentObjectDistances.removeAll(keepingCapacity: true)
+            detectedObjectDistance = nil
+            return
+        }
+
+        let depthBounds = depthBounds(
+            forVisionBounds: candidateBounds,
+            orientation: imageOrientation
+        )
+        let xStart = max(0, Int(depthBounds.minX * CGFloat(depthWidth)))
+        let xEnd = min(depthWidth, Int(ceil(depthBounds.maxX * CGFloat(depthWidth))))
+        let yStart = max(0, Int(depthBounds.minY * CGFloat(depthHeight)))
+        let yEnd = min(depthHeight, Int(ceil(depthBounds.maxY * CGFloat(depthHeight))))
+        guard xStart < xEnd, yStart < yEnd else {
+            recentObjectDistances.removeAll(keepingCapacity: true)
+            detectedObjectDistance = nil
+            return
+        }
+
+        var samples: [Float] = []
+        samples.reserveCapacity((xEnd - xStart) * (yEnd - yStart) / 4)
+        for y in stride(from: yStart, to: yEnd, by: 2) {
+            for x in stride(from: xStart, to: xEnd, by: 2) {
+                if let confidenceBase {
+                    let confidenceX = x * confidenceWidth / depthWidth
+                    let confidenceY = y * confidenceHeight / depthHeight
+                    let row = confidenceBase.advanced(by: confidenceY * confidenceBytesPerRow)
+                    if row.load(fromByteOffset: confidenceX, as: UInt8.self) <
+                        ARConfidenceLevel.medium.rawValue
+                    {
+                        continue
+                    }
+                }
+
+                let row = depthBase.advanced(by: y * depthBytesPerRow)
+                let value = row.load(
+                    fromByteOffset: x * MemoryLayout<Float>.size,
+                    as: Float.self
+                )
+                if value.isFinite && value >= 0.2 && value <= 8 {
+                    samples.append(value)
+                }
+            }
+        }
+
+        guard samples.count >= 4 else {
+            recentObjectDistances.removeAll(keepingCapacity: true)
+            detectedObjectDistance = nil
+            return
+        }
+
+        samples.sort()
+        recentObjectDistances.append(samples[samples.count / 5])
+        if recentObjectDistances.count > 5 {
+            recentObjectDistances.removeFirst()
+        }
+        detectedObjectDistance =
+            recentObjectDistances.sorted()[recentObjectDistances.count / 2]
+    }
+
+    private func depthBounds(
+        forVisionBounds bounds: CGRect,
+        orientation: CGImagePropertyOrientation
+    ) -> CGRect {
+        let topLeftBounds = CGRect(
+            x: bounds.minX,
+            y: 1 - bounds.maxY,
+            width: bounds.width,
+            height: bounds.height
+        )
+        let rawBounds: CGRect
+        switch orientation {
+        case .up:
+            rawBounds = topLeftBounds
+        case .down:
+            rawBounds = CGRect(
+                x: 1 - topLeftBounds.maxX,
+                y: 1 - topLeftBounds.maxY,
+                width: topLeftBounds.width,
+                height: topLeftBounds.height
+            )
+        case .right:
+            rawBounds = CGRect(
+                x: topLeftBounds.minY,
+                y: 1 - topLeftBounds.maxX,
+                width: topLeftBounds.height,
+                height: topLeftBounds.width
+            )
+        case .left:
+            rawBounds = CGRect(
+                x: 1 - topLeftBounds.maxY,
+                y: topLeftBounds.minX,
+                width: topLeftBounds.height,
+                height: topLeftBounds.width
+            )
+        default:
+            rawBounds = .zero
+        }
+        return rawBounds.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
     private func updateObjectCandidate(_ observation: VNRecognizedObjectObservation?) {
         guard
             let observation,
             let label = observation.labels.first?.identifier
         else {
             candidateClass = nil
+            candidateBounds = nil
             candidateFrames = 0
             detectedObject = nil
+            detectedObjectDistance = nil
+            recentObjectDistances.removeAll(keepingCapacity: true)
             return
         }
 
@@ -274,8 +419,14 @@ final class LiDARDepthModel: NSObject, ObservableObject {
         let sameCandidate =
             candidateClass == label &&
             hypot(center.x - candidateCenter.x, center.y - candidateCenter.y) <= 0.18
+        if !sameCandidate {
+            detectedObject = nil
+            detectedObjectDistance = nil
+            recentObjectDistances.removeAll(keepingCapacity: true)
+        }
         candidateFrames = sameCandidate ? candidateFrames + 1 : 1
         candidateClass = label
+        candidateBounds = observation.boundingBox
         candidateCenter = center
 
         if candidateFrames >= 3 {

@@ -11,6 +11,9 @@ something, like "find my bottle", and it guides you there with sound:
 Object detection (YOLO11n) runs in the browser, so the camera video never leaves
 the device. Voice commands do use online services: see [Voice commands](#voice-commands).
 
+For copy-ready instructions to launch the web app and iPhone app, see
+[launchreadme.md](launchreadme.md).
+
 ## Running it on a computer
 
 ```
@@ -43,18 +46,28 @@ opening `http://<your computer's IP address>:8000` won't work. Instead, use eith
 - **An Android phone connected by USB:** turn on USB debugging, run
   `adb reverse tcp:8000 tcp:8000`, and open http://localhost:8000 on the phone.
 
-Tap **Start Camera**, then **Fullscreen VR**, and put the phone in the headset.
-In this mode, **tapping anywhere on the camera view starts Voice Find**, so a
-headset button that taps the screen works too. Leave fullscreen to bring the
-controls back to full brightness.
+Before placing the phone in the headset, choose any local music and tap
+**Start Camera**. In browsers that support speech recognition, Voice Find then
+listens for **"Hey Elvis"** (or **"Hey Pelvis"**) automatically. Say an object
+name after the wake phrase, or say both together, such as **"Hey Elvis, find my
+phone."** Tap **Fullscreen VR** before inserting the phone; the controls and
+audio setup panel disappear in fullscreen.
+
+If automatic wake-word recognition isn't supported by the browser, a manual
+Voice Find button is shown instead. Speech recognition requires microphone
+permission and may use the browser's online speech service. Allow microphone
+access for the site; if it is blocked, allow it in browser settings and restart
+the camera. Voice Find keeps listening through silent recognition restarts and
+retries temporary speech-service connection errors. After the wake phrase, it
+allows up to 45 seconds for an object command.
 
 ## Voice commands
 
 | Say | What happens |
 | --- | --- |
-| "Find my phone", "Where's the remote?" | Looks for that object. No server or API key is needed. |
-| "The thing I drink coffee from" | Asks Gemini, which needs `server.py` and an API key. |
-| "Show everything", "Stop" | Goes back to showing every object. |
+| "Hey Elvis, find my phone", "Hey Pelvis, remote" | Looks for that object and shows boxes only for that class. Common object names need no server or API key. |
+| "Hey Elvis" then "The thing I drink coffee from" | Asks Gemini, which needs `server.py` and an API key. |
+| "Hey Elvis, stop" | Clears the target; boxes are hidden until another object is requested. |
 
 If it can't look for something, it says so and keeps looking for the previous object.
 
@@ -65,9 +78,9 @@ text of requests that don't simply name an object.
 The current model knows the 80 objects listed in `model.json`. The bundled YOLO11n
 weights are still the pretrained COCO model, but are now exported at 480x480
 instead of 320x320 to retain more detail for smaller objects. Both browser pages
-show colored detection outlines without class names or confidence percentages.
-The stable, center-view readout indicates when an object is detected, without
-claiming which object it is.
+use the same duplicated side-by-side camera layout and show colored detection
+outlines only for the class selected with Voice Find. The stable, center-view
+readout indicates when an object is detected, without claiming which object it is.
 The model can still misclassify objects; better detection of project-specific
 items such as keys, wallets, earbuds, glasses or ID cards requires labeled
 training data and a custom-trained model.
@@ -103,9 +116,15 @@ path, and must not be used to avoid obstacles or navigate. Use a trained mobilit
 aid and appropriate supervision during any demonstration.
 
 For a demo, run the app on `localhost`, choose an audio file from the device,
-start the camera, then play the track. A center-view detection lowers the music;
+start playing the track, then start the camera. A center-view detection lowers the music;
 close-range status is shown visually without an automatic spoken warning. Use a
 stationary, controlled setup rather than walking through an active space.
+
+The website and iPhone now share the split camera layout, wake-word Voice Find,
+and target-only detection boxes. Their other features differ by platform: the
+website estimates distance from apparent object size and plays a selected local
+audio file; a supported iPhone measures camera-to-surface distance with LiDAR
+and can duck Spotify playback.
 
 ## Native depth-camera prototypes
 
@@ -129,23 +148,33 @@ The native projects use real depth frames when supported:
   side for a headset; it is not true stereoscopic depth. Compact surface-distance
   indicators stay at the top of each eye. Confident object detections are shown
   with class-specific outline colors, without class labels or confidence values.
-  Music controls and the safety note are in a sheet instead of covering the camera.
+  Voice Find listens for "Hey Elvis" (or "Hey Pelvis") while the camera screen is
+  open. Then say an object name such as "find my phone"; only boxes for that
+  requested class are shown. It works for classes supported by the bundled COCO
+  model, not descriptive requests such as "the thing I drink from." Say "Hey
+  Elvis, stop" to clear the target. Voice Find requires microphone and Speech
+  Recognition permission; iOS may use Apple speech services when on-device
+  recognition is unavailable. It stops listening when you leave the camera
+  screen. Spotify setup is on the launch screen before **Start Camera**; there
+  is no music button over the camera view.
   Music volume can be ducked through Spotify, which requires a Spotify Premium
   account and a Spotify developer app. To configure it, create a Spotify app in
   the Spotify Developer Dashboard, then under **Edit Settings** add bundle ID
   `org.visionaid.depth` and redirect URI `visionaid-depth-login://callback`.
-  Enter the app's Client ID in the music sheet and sign in with Spotify. The app
-  uses Authorization Code with PKCE and does not need a Client Secret.
+  Enter the app's Client ID on the launch screen and sign in with Spotify. The
+  app uses Authorization Code with PKCE and does not need a Client Secret.
 - **Android:** `android/` uses the ARCore Depth API. Open the `android/` folder in
   Android Studio, allow Gradle sync, then run the `app` configuration on a
   device listed as supporting the ARCore Depth API. Some supported Android
   devices estimate depth from camera motion; ARCore depth does not mean the phone
   has LiDAR.
 
-The native iOS app can lower active Spotify playback to at most 2% at 2 metres
-or closer, restoring the prior volume when playback pauses, ends, or the camera
-screen closes. It uses ARKit camera-to-surface distance, not object detection, to
-control the volume. The Android prototype can duck music selected in the app.
+The native iOS app lowers active Spotify playback only when stable object
+detection reports an object and LiDAR samples within that object's bounding box
+indicate 2 metres or closer. It restores the prior volume when no qualifying
+object is detected, the measured distance rises above 2 metres, playback pauses
+or ends, or the camera screen closes. The Android prototype can duck music
+selected in the app.
 The iOS app runs YOLO11n with Core ML; Android currently provides ARCore depth
 only and does not identify object classes. A COCO model can still confuse walls
 with known objects, including refrigerators. These are prototypes for controlled

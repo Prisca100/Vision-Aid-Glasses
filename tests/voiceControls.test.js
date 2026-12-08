@@ -13,7 +13,10 @@ const { classes } = JSON.parse(read('model.json'));
 // The app uses plain browser scripts, so run this one with a stand-in page.
 const page = vm.createContext({
     window: {},
-    document: { getElementById: () => ({ textContent: 'Voice Find' }) }
+    document: {
+        addEventListener: () => {},
+        getElementById: () => ({ textContent: 'Manual Voice Find' })
+    }
 });
 vm.runInContext(read('voiceControls.js'), page);
 
@@ -76,4 +79,174 @@ test('recognises the commands that show everything', () => {
         assert.ok(commands.has(page.removeFillerWords(text)), text);
     }
     assert.ok(!commands.has(page.removeFillerWords('stop sign')));
+});
+
+test('recognises the wake phrase and preserves the requested object', () => {
+    assert.strictEqual(page.getWakeWordCommand('Hey Elvis'), '');
+    assert.strictEqual(
+        page.getWakeWordCommand('Hey Elvis, find my phone'),
+        'find my phone'
+    );
+    assert.strictEqual(
+        page.getWakeWordCommand("Hey Pelvis, where's the remote?"),
+        'where s the remote'
+    );
+    assert.strictEqual(page.getWakeWordCommand('Elvis, find my phone'), null);
+});
+
+test('runs a recognized object command and selects its class', async () => {
+    let selected = null;
+    page.CLASS_NAMES = classes;
+    page.CURRENT_TARGET_CLASS = -1;
+    page.stream = {};
+    page.setTarget = index => { selected = index; };
+
+    const reply = await page.runCommand(['find my cup']);
+
+    assert.strictEqual(selected, classes.indexOf('cup'));
+    assert.match(reply, /Looking for cup/);
+});
+
+function createClock() {
+    let now = 0;
+    let nextId = 0;
+    const timers = new Map();
+
+    return {
+        setTimeout(callback, delay = 0) {
+            const id = ++nextId;
+            timers.set(id, { callback, at: now + delay });
+            return id;
+        },
+        clearTimeout(id) {
+            timers.delete(id);
+        },
+        advance(ms) {
+            const end = now + ms;
+            while (true) {
+                const next = [...timers.entries()]
+                    .filter(([, timer]) => timer.at <= end)
+                    .sort((a, b) => a[1].at - b[1].at)[0];
+                if (!next) break;
+                timers.delete(next[0]);
+                now = next[1].at;
+                next[1].callback();
+            }
+            now = end;
+        }
+    };
+}
+
+function createRecognitionPage() {
+    const clock = createClock();
+    const recognitions = [];
+    class FakeRecognition {
+        constructor() {
+            recognitions.push(this);
+        }
+        start() {}
+        stop() {}
+        abort() {}
+    }
+
+    const elements = {
+        mic: {
+            textContent: 'Manual Voice Find',
+            classList: { add() {}, remove() {} }
+        },
+        status: { textContent: '' }
+    };
+    const context = vm.createContext({
+        window: { SpeechRecognition: FakeRecognition },
+        document: {
+            hidden: false,
+            addEventListener() {},
+            getElementById: id => elements[id]
+        },
+        status: elements.status,
+        setTimeout: clock.setTimeout,
+        clearTimeout: clock.clearTimeout,
+        console: { warn() {}, error() {} }
+    });
+    vm.runInContext(read('voiceControls.js'), context);
+    return { context, elements, recognitions, clock };
+}
+
+test('wake-word listening restarts after the browser ends a speech session', () => {
+    const { context, recognitions, clock } = createRecognitionPage();
+
+    context.startWakeWordListening();
+    assert.strictEqual(recognitions.length, 1);
+    assert.strictEqual(recognitions[0].continuous, true);
+    recognitions[0].onend();
+    clock.advance(500);
+    assert.strictEqual(recognitions.length, 2);
+});
+
+test('waits for the wake-word session to release the microphone before listening for a target', async () => {
+    const { context, recognitions, clock } = createRecognitionPage();
+    const spoken = [];
+    context.voiceBusy = false;
+    context.CLASS_NAMES = classes;
+    context.unlockAudio = () => {};
+    context.speakAsync = async text => spoken.push(text);
+    context.listenForCommand = async () => ['phone'];
+    context.runCommand = async () => 'Looking for cell phone.';
+
+    context.startWakeWordListening();
+    const wakeRecognition = recognitions[0];
+    const result = [{ transcript: 'Hey Elvis' }];
+    result.isFinal = true;
+    wakeRecognition.onresult({ results: [result] });
+    clock.advance(1200);
+    await Promise.resolve();
+    assert.deepStrictEqual(spoken, []);
+
+    wakeRecognition.onend();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(spoken, [
+        'What should I find?',
+        'Looking for cell phone.'
+    ]);
+});
+
+test('keeps a command listening through an empty browser speech session', async () => {
+    const { context, recognitions, clock } = createRecognitionPage();
+
+    const command = context.listenInBrowser();
+    assert.strictEqual(recognitions.length, 1);
+    recognitions[0].onend();
+    clock.advance(500);
+    assert.strictEqual(recognitions.length, 2);
+
+    const result = [{ transcript: 'cell phone' }];
+    result.isFinal = true;
+    recognitions[1].onresult({ results: [result] });
+    assert.deepStrictEqual(Array.from(await command), ['cell phone']);
+});
+
+test('retries temporary speech-service network errors during a command', async () => {
+    const { context, recognitions, clock } = createRecognitionPage();
+    const command = context.listenInBrowser();
+
+    recognitions[0].onerror({ error: 'network' });
+    recognitions[0].onend();
+    clock.advance(500);
+    assert.strictEqual(recognitions.length, 2);
+
+    const result = [{ transcript: 'cup' }];
+    result.isFinal = true;
+    recognitions[1].onresult({ results: [result] });
+    assert.deepStrictEqual(Array.from(await command), ['cup']);
+});
+
+test('reports blocked microphone permission instead of offering a nonfunctional fallback', () => {
+    const { context, elements, recognitions } = createRecognitionPage();
+
+    context.startWakeWordListening();
+    recognitions[0].onerror({ error: 'not-allowed' });
+    recognitions[0].onend();
+
+    assert.strictEqual(elements.mic.hidden, true);
+    assert.match(elements.status.textContent, /Microphone access is blocked/);
 });

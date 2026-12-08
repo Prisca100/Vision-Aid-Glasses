@@ -42,6 +42,7 @@ const inputCtx = inputCanvas.getContext('2d', {
 let stream = null;
 let session = null;
 let modelError = null;
+let voiceStatus = '';
 let obstacleDetectionStability = null;
 let frontObjectStability = null;
 let currentFrontDetection = null;
@@ -64,19 +65,26 @@ music.volume = Number(musicVolume.value);
 // ---------- Status and buttons ----------
 
 function showStatus() {
+    let message;
     if (modelError) {
-        status.textContent = 'Error loading model: ' + modelError.message;
+        message = 'Error loading model: ' + modelError.message;
     } else if (!session) {
-        status.textContent = stream
+        message = stream
             ? 'Camera running, loading YOLO model...'
             : 'Loading YOLO model...';
     } else if (!stream) {
-        status.textContent = 'Camera Not Started';
+        message = 'Camera Not Started';
     } else if (CURRENT_TARGET_CLASS !== -1) {
-        status.textContent = 'Looking for: ' + CLASS_NAMES[CURRENT_TARGET_CLASS];
+        message = 'Looking for: ' + CLASS_NAMES[CURRENT_TARGET_CLASS];
     } else {
-        status.textContent = 'Camera Running';
+        message = 'Camera Running';
     }
+    status.textContent = voiceStatus ? `${message} — ${voiceStatus}` : message;
+}
+
+function setVoiceStatus(message) {
+    voiceStatus = message;
+    showStatus();
 }
 
 // Changes a button's text without removing its icon, if it has one.
@@ -175,6 +183,7 @@ button.onclick = async function () {
     if (stream) {
         stopCamera();
     } else {
+        startWakeWordListening();
         await startCamera();
     }
 };
@@ -207,6 +216,7 @@ async function startCamera() {
 
         video.srcObject = stream;
         await video.play();
+        document.body.classList.add('camera-active');
 
         resizeOverlay();
         setButtonLabel(button, 'Stop Camera');
@@ -226,6 +236,8 @@ async function startCamera() {
 
 function stopCamera() {
     stopDetection();
+    stopWakeWordListening();
+    document.body.classList.remove('camera-active');
     currentObjectDistance = null;
     musicDuckFactor = 1;
     setMusicOutputVolume(Number(musicVolume.value));
@@ -490,10 +502,12 @@ function drawDetections(detections) {
     const labelHeight = fontSize * 1.5;
     ctx.font = `bold ${fontSize}px Arial`;
 
-    for (const d of detections) {
-        const color = getClassColor(d.classId);
-        ctx.strokeStyle = color;
-        ctx.strokeRect(d.x, d.y, d.w, d.h);
+    if (CURRENT_TARGET_CLASS !== -1) {
+        for (const d of detections) {
+            const color = getClassColor(d.classId);
+            ctx.strokeStyle = color;
+            ctx.strokeRect(d.x, d.y, d.w, d.h);
+        }
     }
 
     drawCameraHud(fontSize, labelHeight);

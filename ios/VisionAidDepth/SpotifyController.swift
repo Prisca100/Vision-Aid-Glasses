@@ -22,7 +22,8 @@ final class SpotifyController: NSObject, ObservableObject, ASWebAuthenticationPr
     private var accessTokenExpiresAt: Date?
     private var authenticationSession: ASWebAuthenticationSession?
     private var pollingTask: Task<Void, Never>?
-    private var distance: Float?
+    private var detectedObjectDistance: Float?
+    private var hasNearbyDetectedObject = false
     private var controlledDeviceID: String?
     private var originalVolume: Int?
     private var lastAppliedVolume: Int?
@@ -100,7 +101,6 @@ final class SpotifyController: NSObject, ObservableObject, ASWebAuthenticationPr
             accessTokenExpiresAt = Date().addingTimeInterval(tokens.expiresIn)
             isConnected = true
             status = "Spotify connected. Start playback in Spotify."
-            startMonitoring()
         } catch {
             status = "Spotify sign-in failed: \(error.localizedDescription)"
         }
@@ -121,30 +121,30 @@ final class SpotifyController: NSObject, ObservableObject, ASWebAuthenticationPr
         }
     }
 
-    func stopMonitoring() {
-        pollingTask?.cancel()
+    func stopMonitoring() async {
+        let task = pollingTask
         pollingTask = nil
-        guard isConnected else { return }
+        detectedObjectDistance = nil
+        hasNearbyDetectedObject = false
+        task?.cancel()
+        await task?.value
 
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.restoreVolume()
-            } catch {
-                self.status = "Could not restore Spotify volume: \(error.localizedDescription)"
-            }
+        guard isConnected else { return }
+        do {
+            try await restoreVolume()
+        } catch {
+            status = "Could not restore Spotify volume: \(error.localizedDescription)"
         }
     }
 
-    func updateDistance(_ distance: Float?) {
-        self.distance = distance
+    func updateProximity(objectDistance: Float?, hasDetectedObject: Bool) {
+        detectedObjectDistance = objectDistance
+        hasNearbyDetectedObject = hasDetectedObject
     }
 
     func disconnect() async {
-        pollingTask?.cancel()
-        pollingTask = nil
+        await stopMonitoring()
         do {
-            try await restoreVolume()
             try SpotifyTokenStore.delete()
             refreshToken = nil
             accessToken = nil
@@ -364,14 +364,16 @@ final class SpotifyController: NSObject, ObservableObject, ASWebAuthenticationPr
     }
 
     private func pollPlayback() async {
-        guard isConnected else { return }
+        guard isConnected, pollingTask != nil else { return }
         do {
             guard let playback = try await fetchPlayback() else {
+                guard !Task.isCancelled, pollingTask != nil else { return }
                 try await restoreVolume()
                 currentTrack = nil
                 status = "Spotify connected; no active playback."
                 return
             }
+            guard !Task.isCancelled, pollingTask != nil else { return }
             currentTrack = playback.item?.displayName
 
             guard playback.isPlaying else {
@@ -394,14 +396,16 @@ final class SpotifyController: NSObject, ObservableObject, ASWebAuthenticationPr
                 return
             }
 
+            guard !Task.isCancelled, pollingTask != nil else { return }
             try await applyDistanceVolume(
                 currentVolume: currentVolume,
                 deviceID: deviceID
             )
             status = isDucking
-                ? "Spotify volume is reduced near surfaces."
-                : "Spotify playback detected."
+                ? "Spotify volume is reduced for a nearby detected object."
+                : "Spotify playback detected; waiting for an object within 2 m."
         } catch {
+            guard !Task.isCancelled else { return }
             status = "Spotify: \(error.localizedDescription)"
         }
     }
@@ -446,15 +450,15 @@ final class SpotifyController: NSObject, ObservableObject, ASWebAuthenticationPr
     }
 
     private var attenuationFactor: Double {
-        guard let distance else { return 1 }
-        let metres = Double(distance)
-        if metres <= 2 {
-            return max(0.01, metres / 2 * 0.02)
+        guard
+            hasNearbyDetectedObject,
+            let detectedObjectDistance,
+            detectedObjectDistance <= 2
+        else {
+            return 1
         }
-        if metres <= 4 {
-            return 0.02 + ((metres - 2) / 2) * 0.08
-        }
-        return min(1, 0.1 + ((metres - 4) * 0.9))
+        let metres = Double(detectedObjectDistance)
+        return max(0.01, metres / 2 * 0.02)
     }
 
     private func restoreVolume(

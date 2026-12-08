@@ -8,11 +8,19 @@ const fsBtn = document.getElementById("fullscreen-btn");
 // Enter fullscreen & lock landscape when clicked
 fsBtn.addEventListener("click", async () => {
     unlockAudio();
-    document.body.classList.add("headset-mode"); // Dims the controls
-
-    if (document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen().catch(() => {});
+    if (!document.documentElement.requestFullscreen) {
+        status.textContent = "Fullscreen is not supported in this browser.";
+        return;
     }
+
+    try {
+        await document.documentElement.requestFullscreen();
+    } catch (error) {
+        status.textContent = "Could not enter fullscreen: " + error.message;
+        return;
+    }
+
+    document.body.classList.add("headset-mode");
     if (screen.orientation && screen.orientation.lock) {
         await screen.orientation.lock("landscape").catch(() => {});
     }
@@ -22,18 +30,6 @@ fsBtn.addEventListener("click", async () => {
 document.addEventListener("fullscreenchange", () => {
     if (!document.fullscreenElement) {
         document.body.classList.remove("headset-mode");
-    }
-});
-
-// The buttons can't be reached once the phone is in a headset, so a tap anywhere
-// (such as a Cardboard headset's button) starts Voice Find. This only applies to
-// pages that have data-tap-to-talk on the stereo wrapper.
-stereoWrapper.addEventListener("click", () => {
-    if (
-        "tapToTalk" in stereoWrapper.dataset &&
-        document.body.classList.contains("headset-mode")
-    ) {
-        startVoiceFind();
     }
 });
 

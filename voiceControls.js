@@ -7,8 +7,10 @@
 //
 // Steps 1 and 2 don't need server.py, so they also work on GitHub Pages.
 
-const LISTEN_TIMEOUT_MS = 10000;
+const LISTEN_TIMEOUT_MS = 45000;
 const SERVER_TIMEOUT_MS = 40000;
+const RECOGNITION_RETRY_MS = 500;
+const MAX_NETWORK_RETRIES = 3;
 
 // Other names for the model's classes. Only add names that always mean the same
 // object. Gemini handles anything less clear.
@@ -98,15 +100,45 @@ class VoiceError extends Error {}
 const BrowserSpeechRecognition =
     window.SpeechRecognition || window.webkitSpeechRecognition;
 
+const WAKE_PHRASES = [
+    ['hey', 'elvis'], ['hey', 'pelvis'], ['hey', 'elves'], ['hey', 'elvish'],
+    ['hey', 'ellis'], ['hay', 'elvis'], ['hey', 'tell', 'us'],
+    ['hey', 'tell', 'this'], ['hey', 'sell', 'this'], ['hey', 'help', 'us']
+];
+
+function getWakePhraseLength(words, start) {
+    for (const phrase of WAKE_PHRASES) {
+        if (phrase.every((word, index) => words[start + index] === word)) {
+            return phrase.length;
+        }
+    }
+    return 0;
+}
+
+function getWakeWordCommand(text) {
+    const words = String(text ?? '')
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+
+    for (let start = 0; start < words.length; start++) {
+        const phraseLength = getWakePhraseLength(words, start);
+        if (phraseLength) return words.slice(start + phraseLength).join(' ');
+    }
+    return null;
+}
+
 // Some browsers have speech recognition but can't actually use it. These are
 // the errors they give, and the server's microphone is used instead.
 const UNAVAILABLE_ERRORS = new Set([
-    'network', 'service-not-allowed', 'language-not-supported'
+    'service-not-allowed', 'language-not-supported'
 ]);
 
 const LISTEN_ERROR_MESSAGES = {
     'not-allowed': 'Please allow microphone access, then try again.',
-    'audio-capture': "Sorry, I couldn't find a microphone."
+    'audio-capture': "Sorry, I couldn't find a microphone.",
+    'network': "The speech service isn't responding. Please check your connection and try again.",
+    'timeout': "Sorry, I didn't hear anything. Please try again."
 };
 
 // Returns what the user might have said, most likely first.
@@ -133,36 +165,86 @@ async function listenForCommand() {
 
 function listenInBrowser() {
     return new Promise((resolve, reject) => {
-        const recognition = new BrowserSpeechRecognition();
-        recognition.lang = 'en-US';
-        recognition.maxAlternatives = 3;
+        let recognition = null;
+        let retryTimer = null;
+        let settled = false;
+        let networkRetries = 0;
 
-        const fail = (code) => {
+        const finish = (error, transcripts) => {
+            if (settled) return;
+            settled = true;
             clearTimeout(timer);
+            clearTimeout(retryTimer);
+            const activeRecognition = recognition;
+            recognition = null;
+            if (error) {
+                if (error.code === 'timeout') activeRecognition?.abort();
+                reject(error);
+            } else {
+                resolve(transcripts);
+            }
+        };
+
+        const fail = code => {
             const error = new VoiceError(
                 LISTEN_ERROR_MESSAGES[code] ||
                 "Sorry, I didn't hear anything. Please try again."
             );
             error.code = code;
-            reject(error);
+            finish(error);
         };
 
-        // If the browser never reports a result or an error, give up.
         const timer = setTimeout(() => {
             fail('timeout');
-            recognition.abort();
         }, LISTEN_TIMEOUT_MS);
 
-        recognition.onresult = (event) => {
-            clearTimeout(timer);
-            resolve(Array.from(event.results[0], result => result.transcript));
-        };
-        recognition.onerror = (event) => fail(event.error);
-        // This also runs after a result or an error. By then the promise is
-        // already settled, so it has no effect.
-        recognition.onend = () => fail('no-speech');
+        const startRecognition = () => {
+            if (settled) return;
 
-        recognition.start();
+            try {
+                recognition = new BrowserSpeechRecognition();
+            } catch (error) {
+                fail(error.name || 'unavailable');
+                return;
+            }
+
+            const currentRecognition = recognition;
+            currentRecognition.lang = 'en-US';
+            currentRecognition.maxAlternatives = 3;
+            currentRecognition.onresult = event => {
+                networkRetries = 0;
+                const transcripts = Array.from(event.results)
+                    .filter(result => result.isFinal)
+                    .flatMap(result =>
+                        Array.from(result, alternative => alternative.transcript)
+                    );
+                if (transcripts.length) finish(null, transcripts);
+            };
+            currentRecognition.onerror = event => {
+                if (event.error === 'network' && networkRetries < MAX_NETWORK_RETRIES) {
+                    networkRetries++;
+                } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+                    fail(event.error);
+                }
+            };
+            currentRecognition.onend = () => {
+                if (recognition === currentRecognition) recognition = null;
+                if (!settled) {
+                    const delay = networkRetries
+                        ? RECOGNITION_RETRY_MS * 2 ** (networkRetries - 1)
+                        : RECOGNITION_RETRY_MS;
+                    retryTimer = setTimeout(startRecognition, delay);
+                }
+            };
+
+            try {
+                currentRecognition.start();
+            } catch (error) {
+                fail(error.name || 'unavailable');
+            }
+        };
+
+        startRecognition();
     });
 }
 
@@ -223,10 +305,214 @@ async function runCommand(transcripts) {
 
 const mic_btn = document.getElementById('mic');
 const MIC_LABEL = mic_btn.textContent.trim();
+let wakeWordActive = false;
+let wakeHandling = false;
+let wakeRecognition = null;
+let wakeRestartTimer = null;
+let wakeCandidateTimer = null;
+let pendingWakeCommand = null;
+let wakeNetworkRetries = 0;
+
+function updateVoiceStatus(message) {
+    if (typeof setVoiceStatus === 'function') {
+        setVoiceStatus(message);
+    } else {
+        status.textContent = message;
+    }
+}
+
+function startWakeWordListening() {
+    if (wakeWordActive) return;
+    if (!BrowserSpeechRecognition) {
+        mic_btn.hidden = false;
+        updateVoiceStatus('Automatic Voice Find is unavailable here. Use Manual Voice Find.');
+        return;
+    }
+
+    updateVoiceStatus('');
+    wakeWordActive = true;
+    mic_btn.hidden = true;
+    listenForWakeWord();
+}
+
+function stopWakeWordListening() {
+    wakeWordActive = false;
+    clearTimeout(wakeRestartTimer);
+    clearTimeout(wakeCandidateTimer);
+    wakeRestartTimer = null;
+    wakeCandidateTimer = null;
+    pendingWakeCommand = null;
+    const recognition = wakeRecognition;
+    wakeRecognition = null;
+    if (recognition) recognition.abort();
+    updateVoiceStatus('');
+}
+
+function listenForWakeWord() {
+    if (!wakeWordActive || wakeHandling || document.hidden || wakeRecognition) return;
+
+    const recognition = new BrowserSpeechRecognition();
+    let resolveRecognitionEnded;
+    const recognitionEnded = new Promise(resolve => {
+        resolveRecognitionEnded = resolve;
+    });
+    wakeRecognition = recognition;
+    recognition.lang = 'en-US';
+    recognition.maxAlternatives = 3;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    let handled = false;
+
+    const activate = command => {
+        if (handled || !wakeWordActive) return;
+        handled = true;
+        clearTimeout(wakeCandidateTimer);
+        wakeCandidateTimer = null;
+        pendingWakeCommand = null;
+        wakeHandling = true;
+        recognition.stop();
+        runWakeWordCommand(command, recognitionEnded);
+    };
+
+    recognition.onresult = event => {
+        wakeNetworkRetries = 0;
+        const results = Array.from(event.results);
+        const combinedTranscript = results
+            .map(result => result[0]?.transcript ?? '')
+            .join(' ');
+        let command = getWakeWordCommand(combinedTranscript);
+
+        if (command === null) {
+            command = results
+                .flatMap(result => Array.from(result, alternative => alternative.transcript))
+                .map(getWakeWordCommand)
+                .find(candidate => candidate !== null) ?? null;
+        }
+        if (command === null) return;
+
+        pendingWakeCommand = command;
+        const lastResult = results[results.length - 1];
+        if (command.trim() && lastResult?.isFinal) {
+            activate(command);
+            return;
+        }
+
+        clearTimeout(wakeCandidateTimer);
+        wakeCandidateTimer = setTimeout(() => {
+            if (pendingWakeCommand !== null) activate(pendingWakeCommand);
+        }, 1200);
+    };
+
+    recognition.onerror = event => {
+        if (wakeRecognition === recognition) wakeRecognition = null;
+        if (event.error === 'not-allowed') {
+            wakeWordActive = false;
+            mic_btn.hidden = true;
+            updateVoiceStatus(
+                'Microphone access is blocked. Allow it for this site, then restart the camera.'
+            );
+        } else if (event.error === 'audio-capture') {
+            wakeWordActive = false;
+            mic_btn.hidden = true;
+            updateVoiceStatus('No microphone is available.');
+        } else if (
+            ['service-not-allowed', 'language-not-supported'].includes(event.error)
+        ) {
+            wakeWordActive = false;
+            mic_btn.hidden = false;
+            updateVoiceStatus('Automatic Voice Find is unavailable. Use Manual Voice Find.');
+        } else if (event.error === 'network') {
+            wakeNetworkRetries++;
+            updateVoiceStatus('Speech service connection interrupted; retrying.');
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+            updateVoiceStatus(`Voice recognition issue: ${event.error}. Retrying.`);
+        }
+    };
+
+    recognition.onend = () => {
+        resolveRecognitionEnded();
+        if (wakeRecognition === recognition) wakeRecognition = null;
+        if (wakeWordActive && !wakeHandling && !wakeCandidateTimer) {
+            scheduleWakeWordListening();
+        }
+    };
+
+    try {
+        recognition.start();
+    } catch (error) {
+        resolveRecognitionEnded();
+        wakeRecognition = null;
+        wakeWordActive = false;
+        mic_btn.hidden = false;
+        updateVoiceStatus(`Automatic Voice Find could not start: ${error.message}`);
+    }
+}
+
+function scheduleWakeWordListening(delay) {
+    if (!wakeWordActive || wakeHandling || document.hidden) return;
+    clearTimeout(wakeRestartTimer);
+    const retryDelay = delay ?? Math.min(
+        8000,
+        RECOGNITION_RETRY_MS * 2 ** Math.min(wakeNetworkRetries, 4)
+    );
+    wakeRestartTimer = setTimeout(() => {
+        wakeRestartTimer = null;
+        listenForWakeWord();
+    }, retryDelay);
+}
+
+async function runWakeWordCommand(command, recognitionEnded) {
+    await recognitionEnded;
+    if (voiceBusy) {
+        wakeHandling = false;
+        scheduleWakeWordListening();
+        return;
+    }
+
+    voiceBusy = true;
+    unlockAudio();
+    try {
+        if (CLASS_NAMES.length === 0) {
+            throw new VoiceError("I'm not ready yet. Please try again in a moment.");
+        }
+        let transcripts;
+        if (command.trim()) {
+            transcripts = [command];
+        } else {
+            updateVoiceStatus('Listening for your object.');
+            await speakAsync('What should I find?');
+            transcripts = await listenForCommand();
+        }
+        updateVoiceStatus('');
+        await speakAsync(await runCommand(transcripts));
+    } catch (error) {
+        console.error('Wake-word Voice Find error:', error);
+        await speakAsync(
+            error instanceof VoiceError
+                ? error.message
+                : "Sorry, I couldn't understand that. Please try again."
+        );
+    } finally {
+        voiceBusy = false;
+        wakeHandling = false;
+        if (wakeWordActive) updateVoiceStatus('');
+        scheduleWakeWordListening();
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (!wakeWordActive) return;
+    if (document.hidden) {
+        wakeRecognition?.stop();
+    } else {
+        scheduleWakeWordListening(100);
+    }
+});
 
 async function startVoiceFind() {
     if (voiceBusy) return;
 
+    updateVoiceStatus('Listening for your object.');
     voiceBusy = true;
     mic_btn.disabled = true;
     mic_btn.classList.add('listening');
@@ -237,7 +523,7 @@ async function startVoiceFind() {
         if (CLASS_NAMES.length === 0) {
             throw new VoiceError("I'm not ready yet. Please try again in a moment.");
         }
-        await speakAsync('Watchu looking for?');
+        await speakAsync('What should I find?');
         const transcripts = await listenForCommand();
         await speakAsync(await runCommand(transcripts));
     } catch (error) {
@@ -256,3 +542,4 @@ async function startVoiceFind() {
 }
 
 mic_btn.onclick = startVoiceFind;
+mic_btn.hidden = Boolean(BrowserSpeechRecognition);

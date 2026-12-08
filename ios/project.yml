@@ -23,6 +23,8 @@ targets:
       properties:
         CFBundleDisplayName: Vision Aid Depth
         NSCameraUsageDescription: Camera frames and LiDAR depth are processed on this device to estimate the nearest visible surface.
+        NSMicrophoneUsageDescription: The microphone continuously listens for the Voice Find wake phrase while the camera is open.
+        NSSpeechRecognitionUsageDescription: Speech recognition detects the Voice Find wake phrase and identifies supported objects to find.
         UIRequiredDeviceCapabilities:
           - arkit
         UISupportedInterfaceOrientations:

@@ -2,9 +2,8 @@ import SwiftUI
 
 struct WalkDetectionView: View {
     @StateObject private var depth = LiDARDepthModel()
-    @StateObject private var spotify = SpotifyController()
-    @State private var spotifyClientID = ""
-    @State private var showingMusicControls = false
+    @StateObject private var voiceFind = VoiceFindController()
+    @ObservedObject var spotify: SpotifyController
 
     var body: some View {
         GeometryReader { geometry in
@@ -21,13 +20,6 @@ struct WalkDetectionView: View {
                     .fill(.white.opacity(0.35))
                     .frame(width: 1)
                     .allowsHitTesting(false)
-
-                HStack(spacing: 0) {
-                    musicButton.frame(width: eyeWidth)
-                    musicButton.frame(width: eyeWidth)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, max(geometry.safeAreaInsets.bottom, 12) + 10)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
@@ -36,37 +28,31 @@ struct WalkDetectionView: View {
         .statusBarHidden(true)
         .onAppear {
             depth.start()
-            spotify.updateDistance(depth.distance)
+            updateSpotifyProximity()
             spotify.startMonitoring()
+            Task { await voiceFind.startWakeWordListening() }
         }
-        .sheet(isPresented: $showingMusicControls) {
-            musicControls
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .onChange(of: depth.detectedObjectDistance) { _ in
+            updateSpotifyProximity()
         }
-        .onChange(of: depth.distance) { distance in
-            spotify.updateDistance(distance)
+        .onChange(of: depth.detectedObject) { _ in
+            updateSpotifyProximity()
+        }
+        .onReceive(depth.$objectBoxes) { boxes in
+            voiceFind.updateVisibleClasses(boxes.map(\.classIdentifier))
         }
         .onDisappear {
-            spotify.stopMonitoring()
+            Task { await spotify.stopMonitoring() }
+            voiceFind.cancelListening()
             depth.stop()
         }
     }
 
-    private var musicButton: some View {
-        Button {
-            showingMusicControls = true
-        } label: {
-            Image(systemName: "music.note")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(.black.opacity(0.7), in: Circle())
-                .overlay {
-                    Circle().stroke(.white.opacity(0.7), lineWidth: 1)
-                }
-        }
-        .accessibilityLabel("Music controls")
+    private func updateSpotifyProximity() {
+        spotify.updateProximity(
+            objectDistance: depth.detectedObjectDistance,
+            hasDetectedObject: depth.detectedObject != nil
+        )
     }
 
     private func cameraEye(width: CGFloat, height: CGFloat) -> some View {
@@ -81,15 +67,18 @@ struct WalkDetectionView: View {
                     .clipped()
 
                 GeometryReader { proxy in
-                    ForEach(depth.objectBoxes.indices, id: \.self) { index in
-                        let detection = depth.objectBoxes[index]
+                    let targetBoxes = depth.objectBoxes.filter {
+                        voiceFind.matchesTarget($0.classIdentifier)
+                    }
+                    ForEach(targetBoxes.indices, id: \.self) { index in
+                        let detection = targetBoxes[index]
                         let box = boundingBoxFrame(
                             detection.bounds,
                             imageSize: cameraImage.size,
                             viewSize: proxy.size
                         )
                         RoundedRectangle(cornerRadius: 4)
-                            .stroke(classColor(for: detection.classIdentifier), lineWidth: 3)
+                            .stroke(classColor(for: detection.classIdentifier), lineWidth: 5)
                             .shadow(color: .black.opacity(0.8), radius: 2)
                             .frame(width: box.width, height: box.height)
                             .position(x: box.midX, y: box.midY)
@@ -114,12 +103,42 @@ struct WalkDetectionView: View {
                         )
                 }
 
-                if depth.detectedObject != nil {
-                    Text("OBJECT DETECTED")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                if spotify.isConnected {
+                    Text(spotify.status)
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.black.opacity(0.8), in: Capsule())
+                }
+
+                if voiceFind.isPreparing {
+                    Text("PREPARING VOICE FIND")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(.black.opacity(0.7), in: Capsule())
+                        .background(.blue.opacity(0.9), in: Capsule())
+                } else if voiceFind.isListeningForWakeWord {
+                    EmptyView()
+                } else if voiceFind.isListening {
+                    Text("LISTENING · SAY AN OBJECT")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(.blue.opacity(0.9), in: Capsule())
+                } else if let targetClass = voiceFind.targetClass {
+                    Text("FIND: \(targetClass.uppercased())")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(.blue.opacity(0.9), in: Capsule())
+                } else {
+                    Text(voiceFind.status)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(6)
+                        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 if let status = visibleError {
@@ -170,61 +189,6 @@ struct WalkDetectionView: View {
         }
         let hue = Double(hash % 360_000) / 360_000
         return Color(hue: hue, saturation: 1, brightness: 1)
-    }
-
-    private var musicControls: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Spotify")
-                    .font(.title2.bold())
-
-                if spotify.isConnected {
-                    Text(spotify.currentTrack ?? "No active Spotify playback")
-                        .lineLimit(1)
-                    Text(spotify.status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Disconnect Spotify") {
-                        Task { await spotify.disconnect() }
-                    }
-                } else {
-                    Text("Connect Spotify Premium to detect playback and lower its volume near surfaces.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    TextField("Spotify Client ID", text: $spotifyClientID)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .textFieldStyle(.roundedBorder)
-
-                    Button(spotify.isAuthorizing ? "Connecting..." : "Connect Spotify") {
-                        Task { await spotify.connect(clientID: spotifyClientID) }
-                    }
-                    .disabled(
-                        spotify.isAuthorizing ||
-                        spotifyClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
-
-                    Text(spotify.status)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-
-                    Text("In Spotify Dashboard > Edit Settings, add bundle ID org.visionaid.depth and redirect URI \(SpotifyController.redirectURI). Enter the Client ID here; never enter a Client Secret.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-
-                Text("LiDAR reports camera-to-surface distance, not a verified obstacle or safe path. Music drops sharply near surfaces.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(24)
-        }
-        .onAppear {
-            spotifyClientID = spotify.configuredClientID
-        }
     }
 
     private var visibleError: String? {

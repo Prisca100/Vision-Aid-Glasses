@@ -9,9 +9,12 @@
         body {
             background-color: #000;
             color: white;
-            font-family: Arial, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             text-align: center;
-            overflow: hidden; /* Prevents scrollbars in headset mode */
+            overflow: hidden;
+            width: 100vw;
+            height: 100dvh;
+            user-select: none;
         }
 
         /* The title is only for screen readers. On screen it was hidden behind the
@@ -24,45 +27,100 @@
             clip-path: inset(50%);
         }
 
-        /* Floating HUD controls that can hide once started */
-        #controls {
+        .top-hud {
             position: fixed;
-            top: 10px;
+            top: max(12px, env(safe-area-inset-top));
             left: 50%;
             transform: translateX(-50%);
             z-index: 100;
-            background: rgba(17, 17, 17, 0.8);
-            padding: 8px 16px;
-            border-radius: 8px;
+            max-width: calc(100vw - 24px);
+            padding: 6px 14px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 999px;
+            background: rgba(15, 15, 15, 0.65);
+            backdrop-filter: blur(12px);
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 8px;
+            pointer-events: none;
+        }
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            flex: 0 0 auto;
+            border-radius: 50%;
+            background: #ff453a;
+        }
+        .status-dot.active { background: #32d74b; }
+        #status {
+            overflow: hidden;
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 12px;
+            font-weight: 500;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        #controls {
+            position: fixed;
+            bottom: max(16px, env(safe-area-inset-bottom));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 100;
+            padding: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 999px;
+            background: rgba(20, 20, 20, 0.75);
+            backdrop-filter: blur(16px);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+            transition: opacity 0.35s ease, transform 0.35s ease;
         }
         button {
-            padding: 10px 18px;
-            font-size: 14px;
+            height: 44px;
+            padding: 0 16px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 600;
             cursor: pointer;
             border: none;
-            border-radius: 6px;
-            background: #007bff;
+            background: #0a84ff;
             color: white;
+            white-space: nowrap;
         }
-        #status { font-size: 13px; color: #ccc; }
-        body.headset-mode #controls { opacity: 0.25; } /* Dim HUD in headset */
+        #mic[hidden] { display: none; }
+        body.camera-active #walk-audio-panel,
+        body.headset-mode #walk-audio-panel { display: none; }
+        body.headset-mode #controls {
+            opacity: 0;
+            pointer-events: none;
+        }
 
         /* Fullscreen Side-by-Side Split Container */
         #stereo-wrapper {
             display: flex;
             width: 100vw;
-            height: 100vh;
+            height: 100dvh;
             background: #000;
+            position: relative;
+        }
+        #stereo-wrapper::after {
+            content: "";
+            position: absolute;
+            inset: 0 auto 0 50%;
+            width: 1px;
+            background: rgba(255, 255, 255, 0.35);
+            z-index: 10;
+            pointer-events: none;
         }
 
         /* Each eye gets exactly 50% of the screen width */
         .eye-box {
             position: relative;
             width: 50vw;
-            height: 100vh;
+            height: 100dvh;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -71,34 +129,37 @@
 
         /* Left Eye: your original video + overlay stack */
         #camera-feed-container {
-            position: relative;
+            position: absolute;
+            inset: 0;
             width: 100%;
-            max-width: 100%;
+            height: 100%;
         }
         #video {
             display: block;
             width: 100%;
-            height: auto;
+            height: 100%;
+            object-fit: cover;
         }
         #overlay {
             position: absolute;
-            top: 0;
-            left: 0;
+            inset: 0;
             width: 100%;
             height: 100%;
+            object-fit: cover;
             pointer-events: none;
         }
 
         /* Right Eye: mirrored canvas matching the Left Eye's exact dimensions */
         #right-eye {
             width: 100%;
-            height: auto;
+            height: 100%;
             display: block;
+            object-fit: cover;
         }
         #walk-audio-panel {
             position: fixed;
             left: 50%;
-            bottom: 76px;
+            bottom: max(78px, calc(env(safe-area-inset-bottom) + 72px));
             transform: translateX(-50%);
             z-index: 90;
             width: min(94vw, 460px);
@@ -107,10 +168,6 @@
             background: rgba(17, 17, 17, 0.9);
             text-align: left;
             font-size: 13px;
-        }
-        body.headset-mode #walk-audio-panel {
-            opacity: 0.08;
-            pointer-events: none;
         }
         #walk-audio-panel label { display: block; margin-bottom: 6px; }
         #walk-music { width: 100%; height: 34px; }
@@ -140,14 +197,17 @@
             <div class="header">
                 <h1>Simple Object Detection</h1>
             </div>
-            <div id="controls">
-                <button id="mic">Voice Find</button>
-                <button id="start-button">Start Camera</button>
-                <button id="fullscreen-btn">Fullscreen VR</button>
+            <div class="top-hud">
+                <span class="status-dot" id="status-dot"></span>
                 <p id="status" role="status">Camera Not Started</p>
             </div>
+            <div id="controls">
+                <button id="mic" hidden>Manual Voice Find</button>
+                <button id="start-button">Start Camera</button>
+                <button id="fullscreen-btn">Fullscreen VR</button>
+            </div>
 
-            <div id="stereo-wrapper" data-tap-to-talk>
+            <div id="stereo-wrapper">
                 <!-- LEFT EYE (Your original container + IDs) -->
                 <div class="eye-box">
                     <div id="camera-feed-container">
@@ -183,5 +243,11 @@
     <script src="./script.js"></script>
     <script src="./voiceControls.js"></script>
     <script src="./screenControls.js"></script>
+    <script>
+        const statusDot = document.getElementById('status-dot');
+        const cameraVideo = document.getElementById('video');
+        cameraVideo.addEventListener('playing', () => statusDot.classList.add('active'));
+        cameraVideo.addEventListener('emptied', () => statusDot.classList.remove('active'));
+    </script>
 </body>
 </html>
