@@ -5,11 +5,15 @@
 // passthrough, with each detected object outlined and labelled where it really
 // is, and beeps come from the target's direction in 3D.
 //
-// A menu floats in front of the user with Voice Find, Keyboard, Show all and
-// Exit. Point at a button with a controller and pull the trigger, or point with
-// a hand and pinch. On the controllers, A or X also starts Voice Find, and B or
+// A menu floats in front of the user with Voice Find, Keyboard, Stop and Exit.
+// Point at a button with a controller and pull the trigger, or point with a
+// hand and pinch. On the controllers, A or X also starts Voice Find, and B or
 // Y opens the keyboard. A yellow arrow points to the target when it's out of
 // view.
+//
+// While navigating ("take me to LoveQuay"), a panel at the top shows an arrow
+// along the route and the next turn. The headset has no GPS or compass, so it
+// passes on its own tracking to navigation.js: see headsetTracking there.
 //
 // script.js still finds the objects in the camera video. This file only places
 // them in the room: see spatialView there.
@@ -54,6 +58,9 @@ const ARROW_FORGET_MS = 30000;
 const FOLLOW_ANGLE = 55;
 
 const SUGGESTIONS = ['bottle', 'cell phone', 'cup', 'remote'];
+
+// navigation.js, if the page has it.
+const hasNavigation = typeof createHeadsetTracker === 'function';
 
 const COLOURS = {
     panel: 'rgba(15, 18, 24, 0.82)',
@@ -163,6 +170,7 @@ async function askForPermissions() {
 
 function leaveImmersive() {
     spatialView = null;
+    if (hasNavigation) headsetTracking = null;
     if (renderer) renderer.setAnimationLoop(null);
     if (view) {
         scene.remove(view.root);
@@ -188,6 +196,7 @@ async function startView(session) {
     view = buildView();
     scene.add(view.root);
     spatialView = { update: view.update, locate: view.locate };
+    if (hasNavigation) headsetTracking = createHeadsetTracker();
     renderer.setAnimationLoop(view.onFrame);
 }
 
@@ -457,6 +466,64 @@ function buildView() {
         arrow.visible = true;
     }
 
+    // ----- Navigation -----
+
+    // At the top of the view: an arrow along the route (straight up is ahead)
+    // and the next turn.
+    const navPanel = canvasPlane(0.3, 0.16);
+    navPanel.mesh.position.set(0, 0.15, -0.62);
+    navPanel.mesh.visible = false;
+    navPanel.mesh.renderOrder = 15;
+    headLocked.add(navPanel.mesh);
+    disposers.push(() => navPanel.dispose());
+    let shownNav = '';
+    let lastNavBeep = -Infinity;
+
+    // Where the head is and which way it faces, for navigation.js.
+    const headForward = new THREE.Vector3();
+    function trackHead() {
+        if (!hasNavigation || !headsetTracking) return;
+        headForward.set(0, 0, -1).transformDirection(head);
+        const yaw = THREE.MathUtils.radToDeg(Math.atan2(headForward.x, -headForward.z));
+        headsetTracking.onPose(head.elements[12], head.elements[14], yaw);
+    }
+
+    function updateNavigation(now) {
+        const arrow = hasNavigation && navigation ? navigation.guide.state.last : null;
+        navPanel.mesh.visible = Boolean(arrow);
+        if (!arrow) {
+            shownNav = '';
+            return;
+        }
+        const heading = currentHeading();
+        const angle = arrowAngle(arrow, heading);
+        const line1 = arrow.nextInstruction
+            ? `${shortDistance(arrow.turnDistance)}: ${shorten(arrow.nextInstruction, 34)}`
+            : `${arrow.destination} ahead`;
+        const line2 = heading === null
+            ? 'Walk a few steps to set the direction'
+            : `${shortDistance(arrow.remaining)} to ${shorten(arrow.destination, 24)}`;
+        const key = [Math.round(angle / 3), line1, line2].join('|');
+        if (key !== shownNav) {
+            shownNav = key;
+            navPanel.draw((ctx, w, h) => {
+                roundedRect(ctx, 0, 0, w, h, 26, COLOURS.panel);
+                drawArrow(ctx, w / 2, h * 0.36, h * 0.24, heading === null ? 0 : angle);
+                ctx.fillStyle = COLOURS.text;
+                fitText(ctx, line1, w / 2, h * 0.74, w * 0.92, 36);
+                ctx.fillStyle = COLOURS.dim;
+                fitText(ctx, line2, w / 2, h * 0.9, w * 0.92, 28, 'normal');
+            });
+        }
+        // A beep from the direction of the path, when facing away from it.
+        if (heading !== null && Math.abs(angle) > FACING_CUE_ANGLE && !voiceBusy && now - lastNavBeep > 1500) {
+            lastNavBeep = now;
+            const radians = THREE.MathUtils.degToRad(angle);
+            playBeep(THREE.MathUtils.clamp(angle / 90, -1, 1),
+                new THREE.Vector3(Math.sin(radians) * 2, 0, -Math.cos(radians) * 2));
+        }
+    }
+
     // ----- The menu and the keyboard -----
 
     // Both hang in front of the user, and follow them when they turn away.
@@ -556,7 +623,8 @@ function buildView() {
         () => startVoiceFind(),
         () => voiceState === 'idle' ? COLOURS.button : COLOURS.active);
     textButton(menu, 0.13, 0.065, -0.071, -0.05, () => 'Keyboard', () => toggleKeyboard());
-    textButton(menu, 0.13, 0.065, 0.071, -0.05, () => 'Show all', () => runTypedCommand('show everything'));
+    // Stops navigating, or looking for an object.
+    textButton(menu, 0.13, 0.065, 0.071, -0.05, () => 'Stop', () => runTypedCommand('stop'));
     textButton(menu, 0.13, 0.065, 0.213, -0.05, () => 'Exit', () => xrSession && xrSession.end(),
         () => '#5a6270');
 
@@ -594,25 +662,36 @@ function buildView() {
     // for it straight away.
     const chips = [];
     for (let i = 0; i < 4; i++) {
-        const chip = { name: '' };
+        const chip = { name: '', command: '' };
         chip.button = textButton(keyboard, 2.5 * PITCH - GAP, 0.042, (i - 1.5) * 2.5 * PITCH, 0.115,
             () => chip.name,
             () => {
                 if (!chip.name) return;
                 closeKeyboard();
-                runTypedCommand(chip.name);
+                runTypedCommand(chip.command || chip.name);
             },
             () => '#146c43');
         chips.push(chip);
     }
 
+    // Places to go to (navigation.js) come first, then objects. A place's
+    // button asks for directions, and says so.
+    const placeNames = hasNavigation ? KNOWN_PLACES.map(place => place.name) : [];
+    const chipLabel = name => (placeNames.includes(name) ? `Go to ${name}` : name);
+    const chipCommand = name => (placeNames.includes(name) ? `take me to ${name}` : name);
+
     function updateChips() {
         const text = removeFillerWords(typed);
+        const matches = name => {
+            const lower = name.toLowerCase();
+            return lower.startsWith(text) || lower.split(' ').some(word => word.startsWith(text));
+        };
         const names = text
-            ? CLASS_NAMES.filter(name => name.startsWith(text) || name.split(' ').some(word => word.startsWith(text)))
-            : SUGGESTIONS.filter(name => CLASS_NAMES.includes(name));
+            ? [...placeNames, ...CLASS_NAMES].filter(matches)
+            : [...placeNames, ...SUGGESTIONS.filter(name => CLASS_NAMES.includes(name))];
         chips.forEach((chip, i) => {
-            chip.name = names[i] || '';
+            chip.name = names[i] ? chipLabel(names[i]) : '';
+            chip.command = names[i] ? chipCommand(names[i]) : '';
             chip.button.mesh.visible = Boolean(chip.name);
             chip.button.redraw();
         });
@@ -825,6 +904,7 @@ function buildView() {
                 uiPlaced = true;
             }
             followUser();
+            trackHead();
         }
 
         const now = performance.now();
@@ -832,6 +912,7 @@ function buildView() {
             box.group.visible = now - box.shownAt < BOX_TIMEOUT_MS;
         }
         updateArrow(now);
+        updateNavigation(now);
         drawInfo();
         updatePointers();
         checkControllerButtons();

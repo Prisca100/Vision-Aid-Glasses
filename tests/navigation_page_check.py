@@ -1,5 +1,6 @@
-"""Browser check of navigation: the whole page in Chrome, with stand-ins for Google Maps, the GPS, the compass,
-speech recognition and speech output. Nothing is sent to Google, and no API key is needed.
+"""Browser check of navigation: the whole page in Chrome, with stand-ins for Google Maps, OpenStreetMap, the GPS,
+the compass, speech recognition and speech output. Nothing is sent to Google or OpenStreetMap, and no API key is
+needed.
 
     pip install playwright && playwright install chromium
     python tests/navigation_page_check.py [FOLDER]      -> "PASS <n> checks", exit 0
@@ -50,6 +51,15 @@ ROUTE = {"routes": [{"distanceMeters": 200, "duration": "160s", "legs": [{"steps
 PLACES = {"places": [{"id": "ChIJfakeGrocer", "displayName": {"text": "Fake Grocer", "languageCode": "en"},
                       "formattedAddress": "1 Second Ave", "location": {"latitude": at(100, 100)[0],
                                                                          "longitude": at(100, 100)[1]}}]}
+
+# The same route as OpenStreetMap's router (OSRM) sends it, and a pharmacy from Overpass
+OSM_ROUTE = {"code": "Ok", "routes": [{"duration": 160, "legs": [{"steps": [
+    {"name": "Test St", "maneuver": {"type": "depart", "bearing_after": 0}, "geometry": encode([at(0, 0), at(100, 0)])},
+    {"name": "Second Ave", "maneuver": {"type": "turn", "modifier": "right"},
+     "geometry": encode([at(100, 0), at(100, 100)])},
+    {"name": "", "maneuver": {"type": "arrive"}, "geometry": encode([at(100, 100)])}]}]}]}
+OSM_PHARMACY = {"elements": [{"type": "node", "lat": at(100, 100)[0], "lon": at(100, 100)[1],
+                              "tags": {"amenity": "pharmacy", "name": "Fake Pharmacy"}}]}
 
 # Speech recognition hears window.__heard; speech output is written down in window.__said.
 STANDINS = """
@@ -115,6 +125,14 @@ def main():
         reply = ROUTE if "routes.googleapis.com" in request.url else PLACES
         return route.fulfill(status=200, body=json.dumps(reply), headers={**cors, "Content-Type": "application/json"})
 
+    osm = []
+
+    def openstreetmap(route):
+        osm.append(route.request.url)
+        reply = OSM_ROUTE if "routing.openstreetmap.de" in route.request.url else OSM_PHARMACY
+        return route.fulfill(status=200, body=json.dumps(reply),
+                             headers={"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"})
+
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
                                           "--js-flags=--max-old-space-size=512"])
@@ -124,6 +142,9 @@ def main():
         context.route("https://visionaid.test/**", serve)
         context.route("https://places.googleapis.com/**", maps)
         context.route("https://routes.googleapis.com/**", maps)
+        context.route("https://overpass-api.de/**", openstreetmap)
+        context.route("https://routing.openstreetmap.de/**", openstreetmap)
+        context.route("https://nominatim.openstreetmap.org/**", openstreetmap)
         context.add_init_script(STANDINS)
         page = context.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -250,10 +271,15 @@ def main():
               "'navigate to the CN Tower' searches Google Places by name", text)
         say_and_wait("stop", "Navigation stopped")
 
-        # 6. Without a key
+        # 6. Without a key, OpenStreetMap
         page.evaluate("localStorage.clear()")
-        said = say_and_wait("take me to the nearest pharmacy", "set up")
-        check("needs a Google Maps key" in said[-1], "without a key it says navigation isn't set up", said[-1])
+        google.clear()
+        said = say_and_wait("take me to the nearest pharmacy", "Walking to")
+        check(any("overpass-api.de" in url and "pharmacy" in url for url in osm) and not google,
+              "without a key it asks OpenStreetMap, not Google", osm)
+        check(said[-1].startswith("Walking to Fake Pharmacy, the nearest pharmacy, 200 metres"),
+              "and walks you there", said[-1])
+        say_and_wait("stop", "Navigation stopped")
 
         check(not errors, "no script errors", errors[:3])
         context.close()

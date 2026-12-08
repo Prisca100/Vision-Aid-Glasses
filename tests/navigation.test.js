@@ -57,6 +57,25 @@ test('understands requests to go somewhere', () => {
     }
 });
 
+test('only a request for directions starts them', () => {
+    const asksForDirections = [
+        'Take me to the nearest grocery store', 'directions to Union Station',
+        'how do I get to the nearest subway', 'Find the direction to LoveQuay',
+        'find the way to love key', 'get directions to the library', 'Which way to the bus stop?',
+        'which way is LoveQuay', 'I need to go to the bathroom', 'navigate to love key',
+        'show me the way to the nearest pharmacy'
+    ];
+    const onlyNamesAPlace = [
+        'Find LoveQuay', 'Where is LoveQuay?', 'lovequay', 'I need groceries', 'find a pharmacy',
+        'grocery store', 'Tim Hortons near me', 'Where is the nearest pharmacy?', 'coffee'
+    ];
+    for (const text of asksForDirections) assert.strictEqual(parse(text)?.explicit, true, text);
+    for (const text of onlyNamesAPlace) assert.strictEqual(parse(text)?.explicit, false, text);
+    // Objects are still left to object finding.
+    assert.strictEqual(parse('which way is the bottle'), null);
+    assert.strictEqual(parse('show me the way to my phone'), null);
+});
+
 test('knows LoveQuay, however speech recognition spells it', () => {
     const heard = [
         'Take me to LoveQuay', 'take me to love quay', 'take me to Love Key',
@@ -66,6 +85,9 @@ test('knows LoveQuay, however speech recognition spells it', () => {
     for (const text of heard) {
         assert.strictEqual(summary(text), 'known:LoveQuay', text);
     }
+    // "Find LoveQuay" is a place, not an object to look for.
+    assert.strictEqual(summary('Find LoveQuay.'), 'known:LoveQuay');
+    assert.strictEqual(summary('find love key'), 'known:LoveQuay');
     const loveQuay = parse('take me to LoveQuay').place;
     assert.ok(Math.abs(loveQuay.location.lat - 43.6322) < 0.001);
     assert.ok(Math.abs(loveQuay.location.lng + 79.4004) < 0.001);
@@ -85,12 +107,14 @@ test('leaves objects to object finding', () => {
     assert.strictEqual(summary('the nearest toilet'), 'category:washroom');
 });
 
-test('every category uses Google place types and has unique names', () => {
+test('every category has Google place types, OpenStreetMap tags and unique names', () => {
     const categories = vm.runInContext('PLACE_CATEGORIES', page);
     const seen = new Set();
     for (const category of categories) {
         assert.ok(category.types.length > 0, category.spoken);
         for (const type of category.types) assert.match(type, /^[a-z]+(_[a-z]+)*$/);
+        assert.ok(category.osm.length > 0, category.spoken);
+        for (const tag of category.osm) assert.match(tag, /^[a-z]+=[a-z_]+$/);
         for (const name of category.names) {
             assert.ok(!seen.has(name), `${name} is in two categories`);
             seen.add(name);
@@ -284,4 +308,250 @@ test('answers "how far?" while walking', () => {
         guide.summary(),
         '170 metres to Test Grocer. In 70 metres, turn right onto Second Ave. Destination will be on the left.'
     );
+});
+
+
+
+// ---------- OpenStreetMap, used without a Google Maps key ----------
+
+page.AbortSignal = AbortSignal;
+page.URLSearchParams = URLSearchParams;
+page.performance = performance;
+page.setInterval = setInterval;
+page.clearInterval = clearInterval;
+page.location = { hash: '', pathname: '/', search: '' };
+page.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+
+// Answers the page's requests with made-up maps, and remembers the addresses.
+let requested = [];
+function fakeMaps(answers) {
+    requested = [];
+    page.fetch = async (url) => {
+        requested.push(url);
+        for (const [part, answer] of Object.entries(answers)) {
+            if (url.includes(part)) {
+                if (answer instanceof Error) throw answer;
+                if (typeof answer === 'number') return { ok: false, status: answer, text: async () => '' };
+                return { ok: true, json: async () => answer };
+            }
+        }
+        throw new Error(`Unexpected request: ${url}`);
+    };
+}
+
+// 100 m north, then 100 m east, as OSRM sends it.
+const OSRM_ROUTE = {
+    code: 'Ok',
+    routes: [{
+        duration: 150,
+        legs: [{
+            steps: [
+                { name: 'Test St', maneuver: { type: 'depart', bearing_after: 0 },
+                  geometry: encodePolyline([at(0, 0), at(50, 0), at(100, 0)]) },
+                { name: 'Second Ave', maneuver: { type: 'turn', modifier: 'right' },
+                  geometry: encodePolyline([at(100, 0), at(100, 100)]) },
+                { name: '', maneuver: { type: 'arrive' }, geometry: encodePolyline([at(100, 100)]) }
+            ]
+        }]
+    }]
+};
+
+test('finds a walking route with OpenStreetMap when there is no Google Maps key', async () => {
+    fakeMaps({ 'routed-foot': OSRM_ROUTE });
+    const route = await page.findWalkingRoute(START, { name: 'Test', location: at(100, 100) }, '');
+    assert.match(requested[0], /^https:\/\/routing\.openstreetmap\.de\/routed-foot\/route\/v1\/foot\/-79\.4,43\.66;/);
+    assert.ok(Math.abs(route.length - 200) < 2, route.length);
+    assert.strictEqual(route.steps.map(step => step.instruction).join(' | '), 'Head north on Test St | Turn right onto Second Ave');
+    assert.strictEqual(page.maneuverAngle(route.steps[1].maneuver), 90);
+    assert.strictEqual(route.durationSeconds, 150);
+
+    // The guide reads it out like a Google route.
+    const guide = page.createGuide(route, PLACE);
+    assert.match(guide.opening(), /^Walking to Test Grocer, 200 metres, about 3 minutes\. Head north on Test St\./);
+    const result = guide.update({ position: at(75, 0), heading: null, now: 0 });
+    assert.strictEqual(result.say.join(' | '), 'In 30 metres, turn right onto Second Ave.');
+
+    fakeMaps({ 'routed-foot': { code: 'NoRoute', routes: [] } });
+    assert.strictEqual(await page.findWalkingRoute(START, { location: at(1, 1) }, ''), null);
+});
+
+test("words OpenStreetMap's turns", () => {
+    const say = (maneuver, name = 'Main St') => page.osmInstruction({ maneuver, name });
+    assert.strictEqual(say({ type: 'depart', bearing_after: 230 }), 'Head southwest on Main St');
+    assert.strictEqual(say({ type: 'turn', modifier: 'slight left' }), 'Bear left onto Main St');
+    assert.strictEqual(say({ type: 'new name', modifier: 'straight' }), 'Continue straight onto Main St');
+    assert.strictEqual(say({ type: 'roundabout', modifier: 'right', exit: 2 }), 'At the roundabout, take exit 2 onto Main St');
+    assert.strictEqual(say({ type: 'turn', modifier: 'left' }, ''), 'Turn left');
+    assert.strictEqual(page.maneuverAngle(page.osmManeuver({ modifier: 'sharp left' })), -135);
+    assert.strictEqual(page.maneuverAngle(page.osmManeuver({ modifier: 'uturn' })), -180);
+});
+
+test('finds places with OpenStreetMap', async () => {
+    const grocery = vm.runInContext('PLACE_CATEGORIES', page).find(c => c.spoken === 'grocery store');
+    fakeMaps({
+        'overpass-api.de': {
+            elements: [
+                { type: 'node', lat: at(500, 0).lat, lon: at(500, 0).lng, tags: { name: 'Far Grocer' } },
+                { type: 'way', center: { lat: at(80, 0).lat, lon: at(80, 0).lng }, tags: { name: 'Near Grocer' } },
+                { type: 'node', lat: at(300, 0).lat, lon: at(300, 0).lng, tags: {} }
+            ]
+        }
+    });
+    const nearest = await page.findPlace({ kind: 'category', category: grocery, nearest: true }, START, '');
+    assert.strictEqual(nearest.name, 'Near Grocer, the nearest grocery store');
+    assert.ok(page.distanceMeters(nearest.location, at(80, 0)) < 1);
+    const query = decodeURIComponent(requested[0].split('data=')[1]);
+    assert.match(query, /nwr\["shop"="supermarket"\]\(around:5000,43\.66,-79\.4\);/);
+
+    fakeMaps({
+        'nominatim.openstreetmap.org': [
+            { name: 'Union Station', display_name: 'Union Station, Front Street West, Toronto', lat: '43.6453', lon: '-79.3806' }
+        ]
+    });
+    const named = await page.findPlace({ kind: 'search', query: 'union station', nearest: false }, null, '');
+    assert.strictEqual(named.name, 'Union Station');
+    assert.strictEqual(named.location.lat, 43.6453);
+    assert.match(requested[0], /q=union\+station/);
+    assert.doesNotMatch(requested[0], /viewbox/);
+
+    fakeMaps({ 'nominatim.openstreetmap.org': [] });
+    assert.strictEqual(await page.findPlace({ kind: 'search', query: 'nowhere', nearest: false }, START, ''), null);
+    assert.match(requested[0], /viewbox=/);
+
+    fakeMaps({ 'nominatim.openstreetmap.org': 503 });
+    await assert.rejects(page.findPlace({ kind: 'search', query: 'x' }, START, ''), /the map is not answering/);
+    fakeMaps({ 'nominatim.openstreetmap.org': new TypeError('Failed to fetch') });
+    await assert.rejects(page.findPlace({ kind: 'search', query: 'x' }, START, ''), /couldn't reach the map/);
+});
+
+
+// ---------- Headsets without GPS or a compass ----------
+
+test('understands where the user says they are', () => {
+    const start = text => page.parseStartRequest(text);
+    assert.strictEqual(start("I'm at Union Station."), 'union station');
+    assert.strictEqual(start('I am at the corner of King and Spadina'), 'corner of king and spadina');
+    assert.strictEqual(start('okay, starting from LoveQuay'), 'lovequay');
+    assert.strictEqual(start('my location is 100 Queen Street West'), '100 queen street west');
+    for (const text of ["I'm here", "I'm looking for my phone", 'take me to LoveQuay', 'find my phone', '']) {
+        assert.strictEqual(start(text), null, text);
+    }
+    assert.strictEqual(summary("I'm at Union Station"), null);
+});
+
+test('follows the user with the headset: direction from the first steps', () => {
+    const tracker = page.createHeadsetTracker();
+    tracker.onPose(0, 0, 0);
+    assert.ok(tracker.begin(START, 10, 90)); // The route sets off east.
+    assert.strictEqual(tracker.heading(), null);
+    assert.ok(page.distanceMeters(tracker.position(), START) < 0.1);
+
+    // Walking 3 m isn't enough to tell.
+    tracker.onPose(0, -3, 0);
+    assert.strictEqual(tracker.heading(), null);
+    assert.strictEqual(tracker.directionFound(), false);
+
+    // After 8 m "ahead" in the headset, ahead is east.
+    tracker.onPose(0, -8, 0);
+    assert.strictEqual(tracker.heading(), 90);
+    assert.strictEqual(tracker.directionFound(), true);
+    assert.strictEqual(tracker.directionFound(), false);
+    assert.ok(page.distanceMeters(tracker.position(), at(0, 8)) < 0.1);
+
+    // Turning left to face north, and walking 10 m that way.
+    tracker.onPose(-10, -8, -90);
+    assert.strictEqual(tracker.heading(), 0);
+    assert.ok(page.distanceMeters(tracker.position(), at(10, 8)) < 0.1);
+});
+
+test('follows the user with the headset: no direction without a route, and from location fixes', () => {
+    const tracker = page.createHeadsetTracker();
+    tracker.onPose(0, 0, 0);
+    tracker.begin(START, 30); // "I'm at ...", with nowhere to go yet.
+    tracker.onPose(0, -10, 0);
+    assert.strictEqual(tracker.heading(), null);
+    const unsure = tracker.position();
+    assert.ok(page.distanceMeters(unsure, START) < 0.1);
+    assert.ok(Math.abs(unsure.accuracy - 40) < 0.1, unsure.accuracy);
+
+    // Location fixes far enough apart show that "ahead" in the headset is west.
+    const fixed = page.createHeadsetTracker();
+    fixed.onPose(0, 0, 0);
+    fixed.begin(START, 10);
+    fixed.onPose(0, -15, 0);
+    fixed.onFix(at(0, -15), 10);
+    assert.strictEqual(fixed.heading(), null); // 15 m apart: not yet.
+    fixed.onPose(0, -40, 0);
+    fixed.onFix(at(0, -40), 10);
+    assert.ok(Math.abs(fixed.heading() - 270) < 0.5, fixed.heading());
+    assert.ok(page.distanceMeters(fixed.position(), at(0, -40)) < 1);
+    assert.strictEqual(fixed.directionFound(), true);
+
+    // The page uses the headset's direction over the compass.
+    vm.runInContext('headsetTracking = createHeadsetTracker()', page);
+    vm.runInContext('headsetTracking.onPose(0, 0, 0); headsetTracking.begin({ lat: 43.66, lng: -79.4 }, 10, 180); headsetTracking.onPose(0, -7, 20)', page);
+    assert.strictEqual(page.currentHeading(), 200);
+    vm.runInContext('headsetTracking = null', page);
+});
+
+test('offers directions to a place, asks where the user is, then leads them to LoveQuay', async () => {
+    const said = [];
+    page.speakAsync = async (text) => { said.push(text); };
+    page.speak = (text) => { said.push(text); };
+    page.showStatus = () => {};
+    page.navigator = {}; // No location at all, like a Quest on a phone's hotspot.
+
+    // Naming a place only offers directions. Anything but "yes" turns them down.
+    assert.strictEqual(await page.handleNavigationCommand(['Find LoveQuay.']),
+        'Do you want directions to LoveQuay? If so, say yes.');
+    assert.strictEqual(await page.handleNavigationCommand(['No.']), 'Okay, no directions.');
+    assert.strictEqual(await page.handleNavigationCommand(['Yes.']), null);
+    assert.strictEqual(await page.handleNavigationCommand(['Where is the nearest pharmacy?']),
+        'Do you want directions to the nearest pharmacy? If so, say yes.');
+    assert.strictEqual(await page.handleNavigationCommand(['find my phone']), null);
+    assert.strictEqual(await page.handleNavigationCommand(['yes']), null);
+    assert.strictEqual(page.navigationActive(), false);
+    assert.strictEqual(said.length, 0);
+
+    // "Yes" right after the offer starts them.
+    await page.handleNavigationCommand(['Find LoveQuay.']);
+    const first = await page.handleNavigationCommand(['Yes, please.']);
+    assert.match(first, /^I can't tell where you are\. Tell me where you're starting from/);
+    assert.strictEqual(said.join(' | '), 'Finding LoveQuay.');
+
+    const union = { lat: 43.6453, lng: -79.3806 };
+    const loveQuay = parse('LoveQuay').place.location;
+    fakeMaps({
+        'nominatim.openstreetmap.org': [
+            { name: 'Union Station', display_name: 'Union Station, Toronto', lat: String(union.lat), lon: String(union.lng) }
+        ],
+        'routed-foot': {
+            code: 'Ok',
+            routes: [{
+                duration: 2700,
+                legs: [{
+                    steps: [
+                        { name: 'Test Walk', maneuver: { type: 'depart', bearing_after: 225 },
+                          geometry: encodePolyline([union, loveQuay]) },
+                        { name: '', maneuver: { type: 'arrive' }, geometry: encodePolyline([loveQuay]) }
+                    ]
+                }]
+            }]
+        }
+    });
+    said.length = 0;
+    try {
+        const reply = await page.handleNavigationCommand(["I'm at Union Station"]);
+        // Union Station is looked for near LoveQuay, where the user wants to go.
+        assert.match(requested[0], /nominatim.*q=union\+station.*viewbox=/);
+        assert.strictEqual(said.join(' | '), 'Okay, starting from Union Station. | Finding LoveQuay.');
+        assert.match(reply, /^Walking to LoveQuay, 2\.2 kilometres, about 45 minutes\. Head southwest on Test Walk\. LoveQuay is a long pier/);
+        assert.strictEqual(page.navigationActive(), true);
+        assert.match(page.navigationStatus(), /^Going to LoveQuay/);
+
+        assert.strictEqual(await page.handleNavigationCommand(['stop']), 'Navigation stopped.');
+        assert.strictEqual(page.navigationActive(), false);
+    } finally {
+        vm.runInContext('stopNavigation(false)', page); // Its timer would keep the tests running.
+    }
 });

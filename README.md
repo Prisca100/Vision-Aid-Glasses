@@ -88,11 +88,12 @@ and pinch.
 | Button | What it does |
 | --- | --- |
 | Voice Find (or **A** / **X** on the controllers) | Ask for an object |
-| Keyboard (or **B** / **Y**) | Type instead. The green buttons above the keys are objects the app can find |
-| Show all | Show every object again |
+| Keyboard (or **B** / **Y**) | Type instead. The green buttons above the keys are places and objects the app can find |
+| Stop | Stop navigating, or stop looking for an object |
 | Exit | Back to the browser |
 
-The menu follows you if you turn away from it.
+The menu follows you if you turn away from it. While navigating, a panel at the
+top of the view shows an arrow along the route and the next turn.
 
 ### What's different on a Quest
 
@@ -103,6 +104,15 @@ The menu follows you if you turn away from it.
 - **Where the boxes go:** the camera can't tell how far away an object is, so
   the boxes are drawn 1.5 m away, in the right direction. The camera's position
   in the headset is from a Quest 3S. See `CAMERA` in `immersive.js`.
+- **Navigation:** a Quest has no GPS or compass, and usually can't tell where it
+  is (on a phone's hotspot it gets no location at all). So the app asks
+  **"Where are you starting from?"**: say "I'm at Union Station" (or any place),
+  and it carries on. In the immersive view, the headset's own tracking then
+  follows you: it measures every step and turn. Once you've walked a few metres
+  along the first instruction ("Head south on ..."), it knows which way you're
+  facing. If the headset does get location fixes, they correct both. The
+  tracking drifts over long walks, and Meta doesn't support using a Quest
+  outdoors, so treat this as a demo.
 
 ## Speech on the server
 
@@ -124,8 +134,9 @@ and 60 MB for the Piper voice, which goes in `speech_models/`. To use others, se
 | "Find my phone", "Where's the remote?" | Looks for that object. No server or API key is needed. |
 | "The thing I drink coffee from" | Asks Gemini, which needs `server.py` and an API key. |
 | "Show everything", "Stop" | Goes back to showing every object. |
-| "Take me to the nearest grocery store", "Where's the nearest pharmacy?" | Walks you to the nearest one. Needs a Google Maps key. |
-| "Take me to LoveQuay", "Navigate to the CN Tower" | Walks you to a place by name. |
+| "Take me to the nearest grocery store", "Where's the nearest pharmacy?" | Walks you to the nearest one. |
+| "Find LoveQuay", "Take me to LoveQuay", "Navigate to the CN Tower" | Walks you to a place by name. |
+| "I'm at Union Station" | Where you're starting from, for devices that can't tell (like a Quest). |
 | "How far is it?", "What's next?" (while walking) | Says how far there is to go and the next turn. |
 | "Stop navigation", "Stop" (while walking) | Stops the directions. |
 
@@ -144,12 +155,11 @@ keys, wallets, earbuds, glasses or ID cards yet. That needs a custom-trained mod
 
 Ask to go somewhere, and the app:
 
-1. Finds the place with the **Google Places API**: the nearest one of a kind
-   ("the nearest grocery store", "a pharmacy", "the bus stop") or a place by its
-   name ("the CN Tower").
-2. Gets a walking route from the **Google Routes API** and says where it is going,
-   how far, and the first step.
-3. While you walk, follows the phone's GPS and compass:
+1. Finds the place: the nearest one of a kind ("the nearest grocery store", "a
+   pharmacy", "the bus stop") or a place by its name ("the CN Tower").
+2. Gets a walking route and says where it is going, how far, and the first step.
+3. While you walk, follows the phone's GPS and compass (or, on a Quest, the
+   headset's own tracking):
    - A **yellow arrow** on the camera view, in both eyes, points along the route.
    - Each turn is read out about 30 metres before it ("In 30 metres, turn right
      onto Queen Street West") and again when you reach it.
@@ -165,10 +175,23 @@ wrong, such as **LoveQuay** (heard as "love key"), are in `KNOWN_PLACES`, with
 where they are, so they don't need a search. LoveQuay is a pier with deep water at
 its edges, so the app also says to go there with a sighted guide.
 
-### Setting up a Google Maps key
+### Maps: OpenStreetMap or Google
 
-Navigation needs a Google Maps Platform key. Without one, the app says navigation
-isn't set up, and everything else works as before.
+Without a Google Maps key, the app uses OpenStreetMap's free services, which
+need no account:
+
+- [Nominatim](https://nominatim.org/) finds places by name,
+- [Overpass](https://overpass-api.de/) finds the nearest of a kind
+  (`osm` in `PLACE_CATEGORIES`),
+- the [FOSSGIS walking router](https://routing.openstreetmap.de/) finds routes.
+
+They ask for light use only (about one request a second), which is plenty for
+walking directions. With a Google Maps key, Google's Places and Routes APIs are
+used instead; they know more shops by name.
+
+### Setting up a Google Maps key (optional)
+
+A Gemini API key won't work here: Google only accepts it for Gemini.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project with billing, and enable **Places API (New)** and **Routes API**.
@@ -189,7 +212,8 @@ The phone must allow location access. The arrow uses the compass in Chrome on
 Android. Without a compass, it follows the direction you are walking in, and
 before a turn it points the way of the turn.
 
-Navigation sends your location and the place you asked for to Google.
+Navigation sends your location and the place you asked for to OpenStreetMap's
+servers, or to Google with a key.
 
 ## Using your own model
 
@@ -220,7 +244,7 @@ The app needs the standard YOLO11 output. Models exported with `end2end` or
 | `voiceControls.js` | Voice and typed commands, and the "Hey Elvis" wake word |
 | `screenControls.js` | Right-eye view, fullscreen, tap to talk and the typing box |
 | `navigation.js` | Navigation: places, routes, the arrow and spoken directions |
-| `mapsConfig.js` | The Google Maps key for navigation |
+| `mapsConfig.js` | The Google Maps key for navigation, if you have one |
 | `immersive.js` | The immersive view for headsets like the Quest |
 | `server.py` | Serves the app and its voice commands |
 | `speech.py` | Speech to text and text to speech for browsers without them |
@@ -240,7 +264,7 @@ node --test tests/voiceControls.test.js tests/navigation.test.js
 The tests don't need a camera, microphone or API key.
 
 `tests/navigation_page_check.py` runs the whole page in Chrome with stand-ins for
-Google Maps, the GPS, the compass and speech, and walks a made-up route. It needs
+Google Maps, OpenStreetMap, the GPS, the compass and speech, and walks a made-up route. It needs
 Playwright (`pip install playwright`, then `playwright install chromium`):
 
 ```

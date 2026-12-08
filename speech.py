@@ -28,8 +28,11 @@ WHISPER_RATE = 16_000
 MAX_AUDIO_SECONDS = 15
 
 # Short commands are easy to mishear without context. This tells Whisper what
-# kind of thing it's about to hear.
-WHISPER_PROMPT = "Find my phone. Where is the bottle? Show everything. Stop."
+# kind of thing it's about to hear, and how to spell LoveQuay.
+WHISPER_PROMPT = (
+    "Find my phone. Where is the bottle? Take me to LoveQuay. "
+    "I'm at Union Station. Stop."
+)
 
 
 class SpeechUnavailableError(RuntimeError):
