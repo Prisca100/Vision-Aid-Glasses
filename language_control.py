@@ -77,7 +77,7 @@ def transcribe_voice() -> str:
 
 class LanguageModel:
     def __init__(self) -> None:
-        api_key = os.getenv("GOOGLE_API_KEY")
+        api_key = os.getenv("AQ.Ab8RN6KTpPi9T3YGn9ByhWZ_0wtGU2l4kUh31_Bsg8XaPW_ZqA")
         if not api_key:
             raise MissingApiKeyError(
                 "GOOGLE_API_KEY is not set. Set it in the server's environment."
