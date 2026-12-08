@@ -4,4 +4,4 @@
 //
 // A key here is public, because the page is public. Only put a key here that
 // is restricted to this site's address and to those two APIs.
-const GOOGLE_MAPS_API_KEY = '';
+const GOOGLE_MAPS_API_KEY = 'AIzaSyCVMajsQVVgVtVjlZ1JckNKFuQie8gIrVw';

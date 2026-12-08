@@ -703,6 +703,7 @@ async function findWalkingRoute(here, place, key) {
                 origin: { location: { latLng: { latitude: here.lat, longitude: here.lng } } },
                 destination,
                 travelMode: 'WALK',
+                polylineQuality: 'HIGH_QUALITY',
                 languageCode: 'en-US',
                 units: 'METRIC'
             }, key);
@@ -882,6 +883,12 @@ function currentHeading() {
     return null;
 }
 
+function currentCompassHeading() {
+    return compass.heading !== null && performance.now() - compass.at < COMPASS_FRESH_MS
+        ? compass.heading
+        : null;
+}
+
 function startCompass() {
     if (typeof window.addEventListener !== 'function') return;
     // Chrome on Android: alpha measured from north.
@@ -904,7 +911,7 @@ function startCompass() {
     // Safari only gives the compass after asking, and only from a tap.
     document.addEventListener('pointerdown', () => {
         const ask = window.DeviceOrientationEvent?.requestPermission;
-        if (typeof ask === 'function') ask.call(window.DeviceOrientationEvent).catch(() => {});
+        if (typeof ask === 'function') ask.call(window.DeviceOrientationEvent, true).catch(() => {});
     }, { once: true, capture: true });
 }
 
@@ -1230,6 +1237,12 @@ function drawLabel(context, text, x, y, size) {
     context.fillText(text, x, y);
 }
 
+function headingName(heading) {
+    if (heading === null) return 'Facing direction unavailable';
+    const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return `Facing ${directions[Math.round(heading / 45) % directions.length]} (${Math.round(heading)}°)`;
+}
+
 function shorten(text, length) {
     return text.length > length ? text.slice(0, length - 1).trimEnd() + '…' : text;
 }
@@ -1271,6 +1284,7 @@ function drawNavigation() {
         (heading === null ? ' (no compass)' : '');
     drawLabel(navigationCtx, line1, width / 2, height * 0.87, unit * 0.055);
     drawLabel(navigationCtx, line2, width / 2, height * 0.94, unit * 0.04);
+    drawLabel(navigationCtx, headingName(currentCompassHeading()), width / 2, height * 0.80, unit * 0.042);
 
     // A beep from the side the path is on, when facing away from it.
     const now = performance.now();
