@@ -93,6 +93,8 @@ def check(ok, what, detail=""):
 
 def main():
     google = []
+    osm = []
+    deny_google = [False]
 
     def serve(route):
         url = route.request.url
@@ -112,7 +114,25 @@ def main():
         if request.method == "OPTIONS":
             return route.fulfill(status=204, headers=cors)
         google.append({"url": request.url, "headers": request.headers, "body": json.loads(request.post_data or "{}")})
+        if deny_google[0]:
+            return route.fulfill(status=403, body=json.dumps({"error": {"status": "PERMISSION_DENIED"}}),
+                                 headers={**cors, "Content-Type": "application/json"})
         reply = ROUTE if "routes.googleapis.com" in request.url else PLACES
+        return route.fulfill(status=200, body=json.dumps(reply), headers={**cors, "Content-Type": "application/json"})
+
+    def osm_route(route):
+        request = route.request
+        cors = {"Access-Control-Allow-Origin": "*"}
+        osm.append(request.url)
+        if "nominatim.openstreetmap.org" in request.url:
+            reply = [{"name": "Fake Pharmacy", "display_name": "Fake Pharmacy, Toronto",
+                      "lat": str(at(100, 100)[0]), "lon": str(at(100, 100)[1])}]
+        else:
+            reply = {"code": "Ok", "routes": [{"distance": 200, "duration": 160, "legs": [{"steps": [
+                {"name": "Test St", "maneuver": {"type": "depart"}, "geometry": encode([at(0, 0), at(100, 0)])},
+                {"name": "Second Ave", "maneuver": {"type": "turn", "modifier": "right"},
+                 "geometry": encode([at(100, 0), at(100, 100)])}
+            ]}]}]}
         return route.fulfill(status=200, body=json.dumps(reply), headers={**cors, "Content-Type": "application/json"})
 
     with sync_playwright() as p:
@@ -124,6 +144,8 @@ def main():
         context.route("https://visionaid.test/**", serve)
         context.route("https://places.googleapis.com/**", maps)
         context.route("https://routes.googleapis.com/**", maps)
+        context.route("https://nominatim.openstreetmap.org/**", osm_route)
+        context.route("https://routing.openstreetmap.de/**", osm_route)
         context.add_init_script(STANDINS)
         page = context.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -250,10 +272,25 @@ def main():
               "'navigate to the CN Tower' searches Google Places by name", text)
         say_and_wait("stop", "Navigation stopped")
 
-        # 6. Without a key
+        # 6. Without a key, OpenStreetMap fallback still navigates in VR
         page.evaluate("localStorage.clear()")
-        said = say_and_wait("take me to the nearest pharmacy", "set up")
-        check("needs a Google Maps key" in said[-1], "without a key it says navigation isn't set up", said[-1])
+        osm.clear()
+        said = say_and_wait("take me to the nearest pharmacy", "Walking to Fake Pharmacy")
+        check("Walking to Fake Pharmacy" in said[-1] and len(osm) >= 2,
+              "without a Google key, OpenStreetMap fallback navigates to Fake Pharmacy", said[-1])
+        time.sleep(0.3)
+        check(yellow("#nav-overlay")["n"] > 500 and yellow("#right-eye")["n"] > 500,
+              "and shows the real-time arrow in both eyes")
+        say_and_wait("stop", "Navigation stopped")
+
+        # 7. When Google Maps denies the request (403), OpenStreetMap fallback takes over
+        page.evaluate("localStorage.setItem('visionAid.googleMapsKey', 'BAD-KEY')")
+        deny_google[0] = True
+        osm.clear()
+        said = say_and_wait("take me to the nearest pharmacy", "Walking to Fake Pharmacy")
+        check("Walking to Fake Pharmacy" in said[-1] and len(osm) >= 2,
+              "when Google Maps refuses (403), OpenStreetMap fallback navigates", said[-1])
+        say_and_wait("stop", "Navigation stopped")
 
         check(not errors, "no script errors", errors[:3])
         context.close()

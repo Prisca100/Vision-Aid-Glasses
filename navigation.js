@@ -664,17 +664,153 @@ const ROUTE_FIELDS = [
 ].join(',');
 
 async function findWalkingRoute(here, place, key) {
-    const destination = place.id
-        ? { placeId: place.id }
-        : { location: { latLng: { latitude: place.location.lat, longitude: place.location.lng } } };
-    const data = await mapsRequest(ROUTES_URL, ROUTE_FIELDS, {
-        origin: { location: { latLng: { latitude: here.lat, longitude: here.lng } } },
-        destination,
-        travelMode: 'WALK',
-        languageCode: 'en-US',
-        units: 'METRIC'
-    }, key);
-    return data.routes?.length ? buildRoute(data.routes[0]) : null;
+    if (key) {
+        try {
+            const destination = place.id
+                ? { placeId: place.id }
+                : { location: { latLng: { latitude: place.location.lat, longitude: place.location.lng } } };
+            const data = await mapsRequest(ROUTES_URL, ROUTE_FIELDS, {
+                origin: { location: { latLng: { latitude: here.lat, longitude: here.lng } } },
+                destination,
+                travelMode: 'WALK',
+                languageCode: 'en-US',
+                units: 'METRIC'
+            }, key);
+            if (data.routes?.length) return buildRoute(data.routes[0]);
+        } catch (error) {
+            console.warn('Google Routes failed, falling back to OpenStreetMap:', error);
+        }
+    }
+    return findWalkingRouteOSM(here, place);
+}
+
+
+// ---------- OpenStreetMap fallback (no API key needed) ----------
+
+const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+const OSRM_FOOT_URLS = [
+    'https://routing.openstreetmap.de/routed-foot/route/v1/foot',
+    'https://router.project-osrm.org/route/v1/foot'
+];
+
+function osrmManeuverCode(maneuver) {
+    const type = String(maneuver?.type || '').toUpperCase();
+    const modifier = String(maneuver?.modifier || '').toUpperCase().replace(/\s+/g, '_');
+    if (type === 'DEPART') return 'DEPART';
+    if (modifier === 'UTURN') return 'UTURN_LEFT';
+    if (modifier === 'SLIGHT_LEFT') return 'TURN_SLIGHT_LEFT';
+    if (modifier === 'SHARP_LEFT') return 'TURN_SHARP_LEFT';
+    if (modifier === 'LEFT') return 'TURN_LEFT';
+    if (modifier === 'SLIGHT_RIGHT') return 'TURN_SLIGHT_RIGHT';
+    if (modifier === 'SHARP_RIGHT') return 'TURN_SHARP_RIGHT';
+    if (modifier === 'RIGHT') return 'TURN_RIGHT';
+    return 'STRAIGHT';
+}
+
+function osrmInstruction(step) {
+    const type = String(step.maneuver?.type || '').toLowerCase();
+    const modifier = String(step.maneuver?.modifier || '').replace(/_/g, ' ').trim();
+    const street = String(step.name || '').trim();
+    const onto = street ? ` onto ${street}` : '';
+
+    if (type === 'arrive') return 'You have arrived';
+    if (type === 'depart') return street ? `Head along ${street}` : 'Start walking';
+    if (type === 'fork') return modifier ? `Keep ${modifier}${onto}` : `Continue${onto}`;
+    if (modifier === 'uturn') return `Make a U-turn${onto}`;
+    if (modifier === 'straight') return `Continue straight${onto}`;
+    if (modifier) return `Turn ${modifier}${onto}`;
+    return `Continue${onto}`;
+}
+
+async function findPlaceOSM(request, here) {
+    const query = request.kind === 'category' ? request.category.spoken : request.query;
+    const dLat = request.kind === 'category' ? 0.08 : 0.25;
+    const dLng = request.kind === 'category' ? 0.10 : 0.35;
+    const viewbox = [
+        (here.lng - dLng).toFixed(5),
+        (here.lat + dLat).toFixed(5),
+        (here.lng + dLng).toFixed(5),
+        (here.lat - dLat).toFixed(5)
+    ].join(',');
+
+    const params = new URLSearchParams({
+        q: query,
+        format: 'jsonv2',
+        limit: '10',
+        viewbox
+    });
+
+    let response;
+    try {
+        response = await fetch(`${NOMINATIM_URL}?${params}`, {
+            signal: AbortSignal.timeout(MAPS_TIMEOUT_MS)
+        });
+    } catch (error) {
+        console.error('OpenStreetMap search failed:', error);
+        throw new NavigationError("Sorry, I couldn't reach the map service. Check the internet connection.");
+    }
+    if (!response.ok) {
+        throw new NavigationError('Sorry, the map search service is not answering right now.');
+    }
+
+    const items = await response.json();
+    const candidates = (Array.isArray(items) ? items : [])
+        .map(item => {
+            const lat = parseFloat(item.lat);
+            const lng = parseFloat(item.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            return {
+                id: null,
+                name: item.name || String(item.display_name || query).split(',')[0].trim(),
+                address: item.display_name || '',
+                location: { lat, lng },
+                distance: distanceMeters(here, { lat, lng })
+            };
+        })
+        .filter(Boolean);
+
+    if (candidates.length === 0) return null;
+    if (request.nearest || request.kind === 'category') {
+        candidates.sort((a, b) => a.distance - b.distance);
+    }
+    return candidates[0];
+}
+
+async function findWalkingRouteOSM(here, place) {
+    const coords = `${here.lng},${here.lat};${place.location.lng},${place.location.lat}`;
+    const query = '?steps=true&overview=false&geometries=polyline';
+
+    for (const base of OSRM_FOOT_URLS) {
+        try {
+            const response = await fetch(`${base}/${coords}${query}`, {
+                signal: AbortSignal.timeout(MAPS_TIMEOUT_MS)
+            });
+            if (!response.ok) continue;
+            const data = await response.json();
+            const osrmRoute = data.routes?.[0];
+            if (!osrmRoute?.legs?.length) continue;
+
+            const steps = osrmRoute.legs.flatMap(leg => (leg.steps || [])
+                .filter(step => step.geometry && step.maneuver?.type !== 'arrive')
+                .map(step => ({
+                    navigationInstruction: {
+                        maneuver: osrmManeuverCode(step.maneuver),
+                        instructions: osrmInstruction(step)
+                    },
+                    polyline: { encodedPolyline: step.geometry }
+                })));
+
+            const route = buildRoute({
+                distanceMeters: osrmRoute.distance,
+                duration: `${Math.round(osrmRoute.duration || osrmRoute.distance / 1.3)}s`,
+                legs: [{ steps }]
+            });
+            if (route) return route;
+        } catch (error) {
+            console.warn('OpenStreetMap routing attempt failed:', error);
+        }
+    }
+    return null;
 }
 
 
@@ -724,10 +860,15 @@ function startCompass() {
         const heading = cameraHeading(event.alpha, event.beta, event.gamma);
         if (heading !== null) setCompassHeading(heading);
     });
-    // Safari on iPhone gives the compass heading directly.
+    // Safari gives webkitCompassHeading; some browsers report absolute alpha on deviceorientation.
     window.addEventListener('deviceorientation', (event) => {
         if (typeof event.webkitCompassHeading === 'number' && event.webkitCompassHeading >= 0) {
             setCompassHeading(event.webkitCompassHeading);
+            return;
+        }
+        if (event.absolute && event.alpha !== null && event.beta !== null && event.gamma !== null) {
+            const heading = cameraHeading(event.alpha, event.beta, event.gamma);
+            if (heading !== null) setCompassHeading(heading);
         }
     });
     // Safari only gives the compass after asking, and only from a tap.
@@ -841,11 +982,6 @@ function stopNavigation(announce = true) {
 // Starts navigating and returns what to read out first.
 async function startNavigation(request) {
     const key = mapsApiKey();
-    if (!key) {
-        throw new NavigationError(
-            "Sorry, navigation isn't set up yet. It needs a Google Maps key in mapsConfig.js."
-        );
-    }
     if (!navigator.geolocation) {
         throw new NavigationError("Sorry, this device can't tell me where you are.");
     }
@@ -865,15 +1001,27 @@ async function startNavigation(request) {
     }
     const here = positionOf(fix);
 
-    const place = request.kind === 'known'
-        ? request.place
-        : await findPlace(request, here, key);
+    let place = null;
+    let activeKey = key;
+    if (request.kind === 'known') {
+        place = request.place;
+    } else if (activeKey) {
+        try {
+            place = await findPlace(request, here, activeKey);
+        } catch (error) {
+            console.warn('Google Places failed, falling back to OpenStreetMap:', error);
+            activeKey = '';
+        }
+    }
+    if (!place && request.kind !== 'known') {
+        place = await findPlaceOSM(request, here);
+    }
     if (!place) {
         await finding;
         throw new NavigationError(`Sorry, I couldn't find ${describeRequest(request)} near you.`);
     }
 
-    const route = await findWalkingRoute(here, place, key);
+    const route = await findWalkingRoute(here, place, activeKey);
     await finding;
     if (!route) {
         throw new NavigationError(`Sorry, I couldn't find a walking route to ${place.name}.`);
@@ -887,7 +1035,7 @@ async function startNavigation(request) {
     if (first.arrived) return `You are already at ${place.name}.`;
 
     navigation = {
-        guide, request, place, key,
+        guide, request, place, key: activeKey,
         watchId: null,
         timer: null,
         lastFix: fix,
