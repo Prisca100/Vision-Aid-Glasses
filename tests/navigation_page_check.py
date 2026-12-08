@@ -166,16 +166,16 @@ def main():
             page.evaluate("(a) => { window.__orientation = { alpha: a, beta: 90, gamma: 0, absolute: true }; }", (360 - degrees) % 360)
             time.sleep(0.4)
 
-        def yellow(selector):
-            """How much of the arrow's yellow is on a canvas, and where its middle is from the arrow's centre
-            (x right, y down, in pixels). The arrowhead outweighs the shaft, so the middle lies the way it points."""
+        def blue_arrow(selector):
+            """How much of the arrow's blue is on a canvas, and where its middle is from the arrow's centre
+            (x right, y down, in pixels). The swept tip outweighs the wings, so the middle lies the way it points."""
             return page.evaluate("""(sel) => {
                 const c = document.querySelector(sel); const w = c.width, h = c.height;
                 if (!w || !h) return { n: 0, dx: 0, dy: 0 };
                 const d = c.getContext('2d').getImageData(0, 0, w, h).data;
                 let n = 0, sx = 0, sy = 0;
                 for (let i = 0; i < d.length; i += 4) {
-                  if (d[i] > 200 && d[i+1] > 170 && d[i+1] < 235 && d[i+2] < 80) {
+                  if (d[i+2] > 185 && d[i] < 160 && d[i+1] > 70 && d[i+3] > 180) {
                     const p = i / 4; n++; sx += p % w; sy += Math.floor(p / w);
                   }
                 }
@@ -213,15 +213,15 @@ def main():
 
         # 2. The arrow, in both eyes
         time.sleep(0.5)
-        arrow = yellow("#nav-overlay")
+        arrow = blue_arrow("#nav-overlay")
         check(arrow["n"] > 500 and arrow["dy"] < -5 and abs(arrow["dx"]) < 3, "facing the route: the arrow points ahead", arrow)
-        check(yellow("#right-eye")["n"] > 500, "and the right eye shows it too")
+        check(blue_arrow("#right-eye")["n"] > 500, "and the right eye shows it too")
         if SHOTS:
             page.screenshot(path=str(SHOTS / "nav_ahead.png"))
         page.evaluate("window.__said.length = 0")
         heading(90)
         time.sleep(1.5)
-        arrow = yellow("#nav-overlay")
+        arrow = blue_arrow("#nav-overlay")
         check(arrow["n"] > 500 and arrow["dx"] < -5 and abs(arrow["dy"]) < 3, "facing east, the arrow points left", arrow)
         check("The path is on your left." in page.evaluate("window.__said"), "and it says the path is on the left",
               page.evaluate("window.__said"))
@@ -245,7 +245,7 @@ def main():
         check(not page.evaluate("navigationActive()") and "Going to" not in page.text_content("#status"),
               "and navigation stops")
         time.sleep(0.3)
-        check(yellow("#nav-overlay")["n"] == 0, "and the arrow goes away")
+        check(blue_arrow("#nav-overlay")["n"] == 0, "and the arrow goes away")
 
         # 4. LoveQuay, heard as "love key": no search, the route goes to its place on the map
         walk(0, 0, 5.5)            # back to the start, after the 5 s a location may be reused for
@@ -279,7 +279,7 @@ def main():
         check("Walking to Fake Pharmacy" in said[-1] and len(osm) >= 2,
               "without a Google key, OpenStreetMap fallback navigates to Fake Pharmacy", said[-1])
         time.sleep(0.3)
-        check(yellow("#nav-overlay")["n"] > 500 and yellow("#right-eye")["n"] > 500,
+        check(blue_arrow("#nav-overlay")["n"] > 500 and blue_arrow("#right-eye")["n"] > 500,
               "and shows the real-time arrow in both eyes")
         say_and_wait("stop", "Navigation stopped")
 

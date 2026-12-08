@@ -1167,38 +1167,66 @@ function clearNavigationLayer() {
     if (navigationCtx) navigationCtx.clearRect(0, 0, navigationLayer.width, navigationLayer.height);
 }
 
-// An arrow pointing the way, drawn on the camera view: straight up = ahead.
+// Modern translucent blue AR chevron pointing the way: straight up = ahead.
 function drawArrow(context, x, y, size, angle) {
     context.save();
     context.translate(x, y);
     context.rotate(toRadians(angle));
+
+    // Subtle AR compass halo ring around the arrow.
     context.beginPath();
-    context.moveTo(0, -size);
-    context.lineTo(size * 0.62, -size * 0.1);
-    context.lineTo(size * 0.22, -size * 0.1);
-    context.lineTo(size * 0.22, size * 0.85);
-    context.lineTo(-size * 0.22, size * 0.85);
-    context.lineTo(-size * 0.22, -size * 0.1);
-    context.lineTo(-size * 0.62, -size * 0.1);
-    context.closePath();
-    context.lineJoin = 'round';
-    context.lineWidth = size * 0.12;
-    context.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    context.arc(0, -size * 0.12, size * 0.96, 0, Math.PI * 2);
+    context.lineWidth = Math.max(2, size * 0.045);
+    context.strokeStyle = 'rgba(56, 189, 248, 0.28)';
     context.stroke();
-    context.fillStyle = '#ffd400';
+
+    // Soft outer glow for legibility on bright or dark backgrounds.
+    context.shadowColor = 'rgba(14, 165, 233, 0.75)';
+    context.shadowBlur = size * 0.24;
+
+    // Sleek swept navigation dart.
+    context.beginPath();
+    context.moveTo(0, -size * 1.05);
+    context.lineTo(size * 0.64, size * 0.34);
+    context.quadraticCurveTo(size * 0.24, size * 0.12, 0, size * 0.05);
+    context.quadraticCurveTo(-size * 0.24, size * 0.12, -size * 0.64, size * 0.34);
+    context.closePath();
+
+    const grad = context.createLinearGradient(0, -size * 1.05, 0, size * 0.35);
+    grad.addColorStop(0, '#7dd3fc');   // bright sky-cyan tip
+    grad.addColorStop(0.45, '#0ea5e9'); // electric azure
+    grad.addColorStop(1, '#1d4ed8');   // deep cobalt base
+
+    context.lineJoin = 'round';
+    context.lineWidth = size * 0.09;
+    context.strokeStyle = 'rgba(8, 22, 48, 0.85)';
+    context.stroke();
+    context.fillStyle = grad;
     context.fill();
+
+    // Crisp inner highlight along the top bevel.
+    context.shadowBlur = 0;
+    context.beginPath();
+    context.moveTo(0, -size * 0.86);
+    context.lineTo(size * 0.42, size * 0.08);
+    context.lineTo(0, -size * 0.12);
+    context.lineTo(-size * 0.42, size * 0.08);
+    context.closePath();
+    context.fillStyle = 'rgba(224, 242, 254, 0.28)';
+    context.fill();
+
     context.restore();
 }
 
 function drawLabel(context, text, x, y, size) {
-    context.font = `bold ${Math.round(size)}px Arial, sans-serif`;
+    context.font = `600 ${Math.round(size)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif`;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.lineJoin = 'round';
-    context.lineWidth = size * 0.25;
-    context.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+    context.lineWidth = size * 0.24;
+    context.strokeStyle = 'rgba(6, 15, 32, 0.9)';
     context.strokeText(text, x, y);
-    context.fillStyle = '#ffffff';
+    context.fillStyle = '#f0f9ff';
     context.fillText(text, x, y);
 }
 
