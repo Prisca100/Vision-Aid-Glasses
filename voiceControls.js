@@ -14,6 +14,10 @@
 
 const LISTEN_TIMEOUT_MS = 10000;
 const SERVER_TIMEOUT_MS = 40000;
+const WAKE_WORD_PATTERN = /\bhey[\s,]+elvis\b/i;
+const WAKE_RESTART_DELAY_MS = 400;
+const WAKE_INTERIM_GRACE_MS = 650;
+const WAKE_COMMAND_GRACE_MS = 900;
 
 // Recording stops once the user has been quiet this long after speaking. If it
 // never hears anything louder than the background, it stops after
@@ -65,11 +69,30 @@ const FILLER_WORDS = new Set((
     'would you your s'
 ).split(' '));
 
+// Commands that stop looking and clear the target.
+const STOP_FINDING_COMMANDS = new Set([
+    'stop', 'cancel', 'clear', 'reset'
+]);
+
 // Commands that go back to showing every object.
 const SHOW_ALL_COMMANDS = new Set([
     'all', 'all objects', 'everything', 'anything',
     'stop', 'cancel', 'clear', 'reset'
 ]);
+
+// Extracts a wake-word match ("Hey Elvis" or "Hey Elvis, find my phone").
+// Returns null if the wake word wasn't spoken, or { command } with any
+// trailing command text.
+function parseWakeWordTranscript(text) {
+    const raw = String(text ?? '');
+    const match = WAKE_WORD_PATTERN.exec(raw);
+    if (!match) return null;
+    const command = raw
+        .slice(match.index + match[0].length)
+        .replace(/^[\s,.:;!?-]+/, '')
+        .trim();
+    return { command };
+}
 
 // "Where's my phone, please?" -> "phone"
 function removeFillerWords(text) {
@@ -361,11 +384,19 @@ async function postToServer(path, body = {}) {
 
 // Carries out a command and returns the reply to read out.
 async function runCommand(transcripts) {
+    // "Take me to the nearest grocery store" (navigation.js, if the page has it)
+    if (typeof handleNavigationCommand === 'function') {
+        const reply = await handleNavigationCommand(transcripts);
+        if (reply) return reply;
+    }
+
     const heard = removeFillerWords(transcripts[0]);
 
     if (SHOW_ALL_COMMANDS.has(heard)) {
         setTarget(-1);
-        return 'Okay, showing everything.';
+        return STOP_FINDING_COMMANDS.has(heard)
+            ? 'Okay, stopped looking.'
+            : 'Okay, cleared target.';
     }
 
     let target = transcripts
@@ -398,10 +429,136 @@ async function runCommand(transcripts) {
 const mic_btn = document.getElementById('mic');
 const MIC_LABEL = mic_btn.textContent.trim();
 
+let wakeRecognition = null;
+let wakeRestartTimer = null;
+let wakeInterimTimer = null;
+let wakeWordActive = false;
+let wakeWordBlocked = false;
+
+function isWakeWordListening() {
+    return wakeWordActive;
+}
+
+function stopWakeWordListening() {
+    clearTimeout(wakeRestartTimer);
+    wakeRestartTimer = null;
+    clearTimeout(wakeInterimTimer);
+    wakeInterimTimer = null;
+    wakeWordActive = false;
+
+    if (wakeRecognition) {
+        wakeRecognition.onresult = null;
+        wakeRecognition.onerror = null;
+        wakeRecognition.onend = null;
+        try {
+            wakeRecognition.abort();
+        } catch (error) {
+            console.warn('Could not stop wake-word listener:', error);
+        }
+        wakeRecognition = null;
+    }
+}
+
+function scheduleWakeWordRestart(delayMs = WAKE_RESTART_DELAY_MS) {
+    clearTimeout(wakeRestartTimer);
+    if (!BrowserSpeechRecognition || wakeWordBlocked || voiceBusy) return;
+    wakeRestartTimer = setTimeout(() => {
+        wakeRestartTimer = null;
+        startWakeWordListening();
+    }, delayMs);
+}
+
+function findWakeMatch(result) {
+    for (let j = 0; j < result.length; j++) {
+        const match = parseWakeWordTranscript(result[j].transcript);
+        if (match) return match;
+    }
+    return null;
+}
+
+function startWakeWordListening(resetBlocked = false) {
+    if (resetBlocked) wakeWordBlocked = false;
+    if (!BrowserSpeechRecognition || wakeWordBlocked || voiceBusy || wakeRecognition) {
+        return;
+    }
+
+    const recognition = new BrowserSpeechRecognition();
+    recognition.lang = 'en-US';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 3;
+
+    wakeRecognition = recognition;
+    wakeWordActive = true;
+    if (typeof showStatus === 'function') showStatus();
+
+    recognition.onresult = (event) => {
+        if (voiceBusy || wakeRecognition !== recognition) return;
+        const startIdx = event.resultIndex || 0;
+        for (let i = startIdx; i < event.results.length; i++) {
+            const result = event.results[i];
+            const match = findWakeMatch(result);
+            if (!match) continue;
+
+            clearTimeout(wakeInterimTimer);
+            wakeInterimTimer = null;
+
+            if (match.command) {
+                if (result.isFinal) {
+                    handleWakeWordCommand(match.command);
+                    return;
+                }
+                wakeInterimTimer = setTimeout(() => {
+                    wakeInterimTimer = null;
+                    if (!voiceBusy) handleWakeWordCommand(match.command);
+                }, WAKE_COMMAND_GRACE_MS);
+            } else if (result.isFinal) {
+                startVoiceFind();
+                return;
+            } else {
+                wakeInterimTimer = setTimeout(() => {
+                    wakeInterimTimer = null;
+                    if (!voiceBusy) startVoiceFind();
+                }, WAKE_INTERIM_GRACE_MS);
+            }
+        }
+    };
+
+    recognition.onerror = (event) => {
+        if (
+            event.error === 'not-allowed' ||
+            event.error === 'audio-capture' ||
+            UNAVAILABLE_ERRORS.has(event.error)
+        ) {
+            wakeWordBlocked = true;
+            stopWakeWordListening();
+            if (typeof showStatus === 'function') showStatus();
+        }
+    };
+
+    recognition.onend = () => {
+        if (wakeRecognition === recognition) {
+            wakeRecognition = null;
+            wakeWordActive = false;
+            scheduleWakeWordRestart();
+        }
+    };
+
+    try {
+        recognition.start();
+    } catch (error) {
+        console.warn('Could not start wake-word listener:', error);
+        wakeRecognition = null;
+        wakeWordActive = false;
+        if (typeof showStatus === 'function') showStatus();
+    }
+}
+
 // Runs one command. getTranscripts returns what the user said or typed.
 async function handleCommand(label, getTranscripts) {
     if (voiceBusy) return;
 
+    stopWakeWordListening();
     voiceBusy = true;
     mic_btn.disabled = true;
     mic_btn.classList.add('listening');
@@ -428,6 +585,7 @@ async function handleCommand(label, getTranscripts) {
         mic_btn.classList.remove('listening');
         setButtonLabel(mic_btn, MIC_LABEL);
         document.dispatchEvent(new CustomEvent('vision-aid:voice', { detail: 'idle' }));
+        startWakeWordListening();
     }
 }
 
@@ -438,6 +596,11 @@ function startVoiceFind() {
     });
 }
 
+// "Hey Elvis, find my phone": the command was already heard with the wake word.
+function handleWakeWordCommand(command) {
+    return handleCommand('Listening...', async () => [command]);
+}
+
 // For the keyboards: "bottle", "find my phone", "show everything".
 function runTypedCommand(text) {
     text = String(text ?? '').trim();
@@ -445,4 +608,9 @@ function runTypedCommand(text) {
     return handleCommand('Finding...', async () => [text]);
 }
 
-mic_btn.onclick = startVoiceFind;
+mic_btn.onclick = () => {
+    wakeWordBlocked = false;
+    startVoiceFind();
+};
+
+startWakeWordListening();

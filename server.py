@@ -35,6 +35,8 @@ PUBLIC_FILES = {
     "script.js": "text/javascript",
     "voiceControls.js": "text/javascript",
     "screenControls.js": "text/javascript",
+    "navigation.js": "text/javascript",
+    "mapsConfig.js": "text/javascript",
     "immersive.js": "text/javascript",
     "model.json": "application/json",
     MODEL_INFO["file"]: "application/octet-stream",

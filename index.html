@@ -103,7 +103,7 @@
             width: 100%;
             height: auto;
         }
-        #overlay {
+        #overlay, #nav-overlay {
             position: absolute;
             top: 0;
             left: 0;
@@ -165,6 +165,8 @@
                     <div id="camera-feed-container">
                         <video id="video" autoplay playsinline muted></video>
                         <canvas id="overlay"></canvas>
+                        <!-- Navigation arrow (navigation.js) -->
+                        <canvas id="nav-overlay"></canvas>
                     </div>
                 </div>
 
@@ -176,6 +178,8 @@
         </div>
     <script src="./script.js"></script>
     <script src="./voiceControls.js"></script>
+    <script src="./mapsConfig.js"></script>
+    <script src="./navigation.js"></script>
     <script src="./screenControls.js"></script>
     <script type="module" src="./immersive.js"></script>
 </body>

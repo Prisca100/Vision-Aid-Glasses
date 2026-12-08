@@ -18,8 +18,9 @@ const LOST_AFTER_MS = 3000;
 let CLASS_NAMES = [];
 let SIZE = 320;
 
-// Index into CLASS_NAMES, or -1 to show every object.
+// Index into CLASS_NAMES, or -1 when no target is selected.
 let CURRENT_TARGET_CLASS = -1;
+let currentTargetDistance = null;
 
 // True while a voice command is in progress. Beeps and "Found ..." wait for it
 // so that they don't talk over the user.
@@ -59,10 +60,19 @@ function showStatus() {
     } else if (!stream) {
         status.textContent = 'Camera Not Started';
     } else if (CURRENT_TARGET_CLASS !== -1) {
-        status.textContent = 'Looking for: ' + CLASS_NAMES[CURRENT_TARGET_CLASS];
+        const distLabel = currentTargetDistance !== null
+            ? ` (${formatDistance(currentTargetDistance)} away)`
+            : '';
+        status.textContent = `Looking for: ${CLASS_NAMES[CURRENT_TARGET_CLASS]}${distLabel}`;
+    } else if (typeof isWakeWordListening === 'function' && isWakeWordListening()) {
+        status.textContent = 'Say "Hey Elvis" to find';
     } else {
         status.textContent = 'Camera Running';
     }
+
+    // navigation.js adds where the user is going.
+    const going = typeof navigationStatus === 'function' ? navigationStatus() : '';
+    if (going) status.textContent += ' | ' + going;
 }
 
 // Changes a button's text without removing its icon, if it has one.
@@ -185,6 +195,9 @@ async function startCamera() {
         showStatus();
         keepScreenOn();
         startDetection();
+        if (typeof startWakeWordListening === 'function') {
+            startWakeWordListening(true);
+        }
     } catch (error) {
         console.error('Camera error:', error);
         stopCamera();
@@ -206,6 +219,7 @@ function stopCamera() {
 
     video.pause();
     video.srcObject = null;
+    currentTargetDistance = null;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     allowScreenOff();
 
@@ -325,12 +339,17 @@ async function detectObjects(id) {
         return;
     }
 
-    let detections = processOutput(results[session.outputNames[0]], frame);
+    let detections = [];
     if (CURRENT_TARGET_CLASS !== -1) {
-        detections = detections.filter(
-            d => d.classId === CURRENT_TARGET_CLASS
-        );
+        detections = processOutput(results[session.outputNames[0]], frame)
+            .filter(d => d.classId === CURRENT_TARGET_CLASS);
+        for (const d of detections) {
+            d.distanceMeters = estimateDistanceMeters(
+                d, frame.width, frame.height
+            );
+        }
     }
+    updateTargetDistance(detections);
     if (spatialView) spatialView.update(detections, frame);
     if (CURRENT_TARGET_CLASS !== -1) guideToTarget(detections);
     drawDetections(detections);
@@ -444,6 +463,131 @@ function nonMaxSuppression(detections) {
     return selected;
 }
 
+// Approximate real-world size (metres) per COCO class for pinhole distance
+// estimation: distance = (realSize * focalLengthPx) / boxSizePx.
+const OBJECT_SIZE_HINTS_M = {
+    'person': { size: 1.70, dim: 'h' },
+    'bicycle': { size: 1.05, dim: 'h' },
+    'car': { size: 1.50, dim: 'h' },
+    'motorcycle': { size: 1.15, dim: 'h' },
+    'airplane': { size: 12.0, dim: 'max' },
+    'bus': { size: 3.20, dim: 'h' },
+    'train': { size: 4.00, dim: 'h' },
+    'truck': { size: 3.00, dim: 'h' },
+    'boat': { size: 2.50, dim: 'h' },
+    'traffic light': { size: 0.85, dim: 'h' },
+    'fire hydrant': { size: 0.75, dim: 'h' },
+    'stop sign': { size: 0.75, dim: 'h' },
+    'parking meter': { size: 1.30, dim: 'h' },
+    'bench': { size: 0.80, dim: 'h' },
+    'bird': { size: 0.25, dim: 'max' },
+    'cat': { size: 0.30, dim: 'h' },
+    'dog': { size: 0.55, dim: 'h' },
+    'horse': { size: 1.60, dim: 'h' },
+    'sheep': { size: 0.85, dim: 'h' },
+    'cow': { size: 1.45, dim: 'h' },
+    'elephant': { size: 3.00, dim: 'h' },
+    'bear': { size: 1.20, dim: 'h' },
+    'zebra': { size: 1.40, dim: 'h' },
+    'giraffe': { size: 4.50, dim: 'h' },
+    'backpack': { size: 0.45, dim: 'h' },
+    'umbrella': { size: 0.85, dim: 'max' },
+    'handbag': { size: 0.30, dim: 'h' },
+    'tie': { size: 0.50, dim: 'h' },
+    'suitcase': { size: 0.65, dim: 'h' },
+    'frisbee': { size: 0.27, dim: 'max' },
+    'skis': { size: 1.65, dim: 'max' },
+    'snowboard': { size: 1.55, dim: 'max' },
+    'sports ball': { size: 0.22, dim: 'max' },
+    'kite': { size: 0.80, dim: 'max' },
+    'baseball bat': { size: 0.85, dim: 'max' },
+    'baseball glove': { size: 0.28, dim: 'max' },
+    'skateboard': { size: 0.80, dim: 'max' },
+    'surfboard': { size: 1.90, dim: 'max' },
+    'tennis racket': { size: 0.68, dim: 'max' },
+    'bottle': { size: 0.24, dim: 'h' },
+    'wine glass': { size: 0.21, dim: 'h' },
+    'cup': { size: 0.11, dim: 'h' },
+    'fork': { size: 0.19, dim: 'max' },
+    'knife': { size: 0.21, dim: 'max' },
+    'spoon': { size: 0.18, dim: 'max' },
+    'bowl': { size: 0.16, dim: 'w' },
+    'banana': { size: 0.18, dim: 'max' },
+    'apple': { size: 0.09, dim: 'max' },
+    'sandwich': { size: 0.13, dim: 'max' },
+    'orange': { size: 0.08, dim: 'max' },
+    'broccoli': { size: 0.15, dim: 'max' },
+    'carrot': { size: 0.18, dim: 'max' },
+    'hot dog': { size: 0.16, dim: 'max' },
+    'pizza': { size: 0.32, dim: 'max' },
+    'donut': { size: 0.10, dim: 'max' },
+    'cake': { size: 0.24, dim: 'max' },
+    'chair': { size: 0.85, dim: 'h' },
+    'couch': { size: 0.85, dim: 'h' },
+    'potted plant': { size: 0.45, dim: 'h' },
+    'bed': { size: 0.65, dim: 'h' },
+    'dining table': { size: 0.75, dim: 'h' },
+    'toilet': { size: 0.75, dim: 'h' },
+    'tv': { size: 0.65, dim: 'h' },
+    'laptop': { size: 0.35, dim: 'max' },
+    'mouse': { size: 0.11, dim: 'max' },
+    'remote': { size: 0.18, dim: 'max' },
+    'keyboard': { size: 0.44, dim: 'max' },
+    'cell phone': { size: 0.15, dim: 'max' },
+    'microwave': { size: 0.32, dim: 'h' },
+    'oven': { size: 0.85, dim: 'h' },
+    'toaster': { size: 0.20, dim: 'h' },
+    'sink': { size: 0.50, dim: 'max' },
+    'refrigerator': { size: 1.75, dim: 'h' },
+    'book': { size: 0.24, dim: 'max' },
+    'clock': { size: 0.30, dim: 'max' },
+    'vase': { size: 0.28, dim: 'h' },
+    'scissors': { size: 0.20, dim: 'max' },
+    'teddy bear': { size: 0.35, dim: 'h' },
+    'hair drier': { size: 0.22, dim: 'max' },
+    'toothbrush': { size: 0.18, dim: 'max' }
+};
+const DEFAULT_OBJECT_SIZE_M = { size: 0.35, dim: 'h' };
+
+function estimateDistanceMeters(detection, frameWidth, frameHeight) {
+    if (!frameWidth || !frameHeight) return null;
+    const className = CLASS_NAMES[detection.classId];
+    const hint = OBJECT_SIZE_HINTS_M[className] || DEFAULT_OBJECT_SIZE_M;
+    const boxSizePx = hint.dim === 'max'
+        ? Math.max(detection.w, detection.h)
+        : hint.dim === 'w' ? detection.w : detection.h;
+    if (boxSizePx < 4) return null;
+
+    // 0.72 * diagonal approximates a standard ~60-degree camera FOV in both
+    // portrait and landscape orientations.
+    const focalLengthPx = Math.hypot(frameWidth, frameHeight) * 0.72;
+    const rawMeters = (hint.size * focalLengthPx) / boxSizePx;
+    return Math.min(99, Math.max(0.1, rawMeters));
+}
+
+function formatDistance(meters) {
+    if (!Number.isFinite(meters)) return '';
+    return meters < 10
+        ? `~${meters.toFixed(1)} m`
+        : `~${Math.round(meters)} m`;
+}
+
+function updateTargetDistance(detections) {
+    const valid = detections
+        .map(d => d.distanceMeters)
+        .filter(Number.isFinite);
+    let next = null;
+    if (valid.length > 0) {
+        const nearest = Math.min(...valid);
+        next = currentTargetDistance === null
+            ? nearest
+            : currentTargetDistance * 0.65 + nearest * 0.35;
+    }
+    const prevText = formatDistance(currentTargetDistance);
+    currentTargetDistance = next;
+    if (formatDistance(next) !== prevText) showStatus();
+}
+
 function getClassColor(classId) {
     const hue = (classId * 137.508) % 360;
     return `hsl(${hue}, 100%, 50%)`;
@@ -451,14 +595,36 @@ function getClassColor(classId) {
 
 function drawDetections(detections) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (CURRENT_TARGET_CLASS === -1 || detections.length === 0) return;
 
+    const scaleBase = Math.max(canvas.width, canvas.height);
     // 15 px on a 640 px wide video, and the same thickness on screen at any
     // other camera resolution.
-    ctx.lineWidth = Math.max(canvas.width, canvas.height) * 15 / 640;
+    ctx.lineWidth = scaleBase * 15 / 640;
+
+    const fontSize = Math.max(16, Math.round(scaleBase * 20 / 640));
+    ctx.font = `bold ${fontSize}px Arial, sans-serif`;
+    ctx.textBaseline = 'middle';
+
+    const padX = Math.round(fontSize * 0.45);
+    const pillH = Math.round(fontSize * 1.45);
 
     for (const d of detections) {
-        ctx.strokeStyle = getClassColor(d.classId);
+        const color = getClassColor(d.classId);
+        ctx.strokeStyle = color;
         ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+        const name = CLASS_NAMES[d.classId] || 'object';
+        const distText = formatDistance(d.distanceMeters);
+        const label = distText ? `${name} • ${distText}` : name;
+        const pillW = Math.ceil(ctx.measureText(label).width) + padX * 2;
+        const pillX = Math.max(0, Math.min(canvas.width - pillW, d.x));
+        const pillY = d.y >= pillH + 4 ? d.y - pillH - 2 : d.y + 2;
+
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+        ctx.fillRect(pillX, pillY, pillW, pillH);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(label, pillX + padX, pillY + pillH / 2);
     }
 }
 
@@ -470,8 +636,12 @@ let lastBeepAt = -Infinity;
 
 function setTarget(classId) {
     CURRENT_TARGET_CLASS = classId;
+    currentTargetDistance = null;
     lastSeenAt = -Infinity;
     lastBeepAt = -Infinity;
+    if (classId === -1) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
     showStatus();
 }
 
