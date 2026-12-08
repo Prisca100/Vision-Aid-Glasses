@@ -10,6 +10,7 @@ With FOLDER, screenshots of the arrow are saved there. The name doesn't start wi
 """
 import json
 import mimetypes
+import re
 import sys
 import time
 from pathlib import Path
@@ -103,6 +104,8 @@ def check(ok, what, detail=""):
 
 def main():
     google = []
+    osm = []
+    deny_google = [False]
 
     def serve(route):
         url = route.request.url
@@ -112,7 +115,11 @@ def main():
             if ROOT not in path.parents or not path.is_file():
                 return route.fulfill(status=404, body="")
             kind = "text/javascript" if name.endswith(".js") else mimetypes.guess_type(name)[0] or "application/octet-stream"
-            return route.fulfill(status=200, body=path.read_bytes(), headers={"Content-Type": kind})
+            body = path.read_bytes()
+            if name == "mapsConfig.js":
+                # The check sets its own key (#mapsKey=TEST-KEY), so a real key in the file is never used.
+                body = re.sub(rb"GOOGLE_MAPS_API_KEY = '[^']*'", b"GOOGLE_MAPS_API_KEY = ''", body)
+            return route.fulfill(status=200, body=body, headers={"Content-Type": kind})
         return route.continue_()
 
     def maps(route):
@@ -122,14 +129,22 @@ def main():
         if request.method == "OPTIONS":
             return route.fulfill(status=204, headers=cors)
         google.append({"url": request.url, "headers": request.headers, "body": json.loads(request.post_data or "{}")})
+        if deny_google[0]:
+            return route.fulfill(status=403, body=json.dumps({"error": {"status": "PERMISSION_DENIED"}}),
+                                 headers={**cors, "Content-Type": "application/json"})
         reply = ROUTE if "routes.googleapis.com" in request.url else PLACES
         return route.fulfill(status=200, body=json.dumps(reply), headers={**cors, "Content-Type": "application/json"})
 
-    osm = []
-
     def openstreetmap(route):
-        osm.append(route.request.url)
-        reply = OSM_ROUTE if "routing.openstreetmap.de" in route.request.url else OSM_PHARMACY
+        url = route.request.url
+        osm.append(url)
+        if "nominatim.openstreetmap.org" in url:
+            reply = [{"name": "Fake Pharmacy", "display_name": "Fake Pharmacy, Toronto",
+                      "lat": str(at(100, 100)[0]), "lon": str(at(100, 100)[1])}]
+        elif "overpass-api.de" in url:
+            reply = OSM_PHARMACY
+        else:
+            reply = OSM_ROUTE
         return route.fulfill(status=200, body=json.dumps(reply),
                              headers={"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"})
 
@@ -165,16 +180,16 @@ def main():
             page.evaluate("(a) => { window.__orientation = { alpha: a, beta: 90, gamma: 0, absolute: true }; }", (360 - degrees) % 360)
             time.sleep(0.4)
 
-        def yellow(selector):
-            """How much of the arrow's yellow is on a canvas, and where its middle is from the arrow's centre
-            (x right, y down, in pixels). The arrowhead outweighs the shaft, so the middle lies the way it points."""
+        def blue_arrow(selector):
+            """How much of the arrow's blue is on a canvas, and where its middle is from the arrow's centre
+            (x right, y down, in pixels). The swept tip outweighs the wings, so the middle lies the way it points."""
             return page.evaluate("""(sel) => {
                 const c = document.querySelector(sel); const w = c.width, h = c.height;
                 if (!w || !h) return { n: 0, dx: 0, dy: 0 };
                 const d = c.getContext('2d').getImageData(0, 0, w, h).data;
                 let n = 0, sx = 0, sy = 0;
                 for (let i = 0; i < d.length; i += 4) {
-                  if (d[i] > 200 && d[i+1] > 170 && d[i+1] < 235 && d[i+2] < 80) {
+                  if (d[i+2] > 185 && d[i] < 160 && d[i+1] > 70 && d[i+3] > 180) {
                     const p = i / 4; n++; sx += p % w; sy += Math.floor(p / w);
                   }
                 }
@@ -212,15 +227,15 @@ def main():
 
         # 2. The arrow, in both eyes
         time.sleep(0.5)
-        arrow = yellow("#nav-overlay")
+        arrow = blue_arrow("#nav-overlay")
         check(arrow["n"] > 500 and arrow["dy"] < -5 and abs(arrow["dx"]) < 3, "facing the route: the arrow points ahead", arrow)
-        check(yellow("#right-eye")["n"] > 500, "and the right eye shows it too")
+        check(blue_arrow("#right-eye")["n"] > 500, "and the right eye shows it too")
         if SHOTS:
             page.screenshot(path=str(SHOTS / "nav_ahead.png"))
         page.evaluate("window.__said.length = 0")
         heading(90)
         time.sleep(1.5)
-        arrow = yellow("#nav-overlay")
+        arrow = blue_arrow("#nav-overlay")
         check(arrow["n"] > 500 and arrow["dx"] < -5 and abs(arrow["dy"]) < 3, "facing east, the arrow points left", arrow)
         check("The path is on your left." in page.evaluate("window.__said"), "and it says the path is on the left",
               page.evaluate("window.__said"))
@@ -244,7 +259,7 @@ def main():
         check(not page.evaluate("navigationActive()") and "Going to" not in page.text_content("#status"),
               "and navigation stops")
         time.sleep(0.3)
-        check(yellow("#nav-overlay")["n"] == 0, "and the arrow goes away")
+        check(blue_arrow("#nav-overlay")["n"] == 0, "and the arrow goes away")
 
         # 4. LoveQuay, heard as "love key": no search, the route goes to its place on the map
         walk(0, 0, 5.5)            # back to the start, after the 5 s a location may be reused for
@@ -271,15 +286,31 @@ def main():
               "'navigate to the CN Tower' searches Google Places by name", text)
         say_and_wait("stop", "Navigation stopped")
 
-        # 6. Without a key, OpenStreetMap
+        # 6. Without a key, OpenStreetMap fallback still navigates in VR
         page.evaluate("localStorage.clear()")
+        osm.clear()
         google.clear()
-        said = say_and_wait("take me to the nearest pharmacy", "Walking to")
+        said = say_and_wait("take me to the nearest pharmacy", "Walking to Fake Pharmacy")
+        check("Walking to Fake Pharmacy" in said[-1] and len(osm) >= 2,
+              "without a Google key, OpenStreetMap fallback navigates to Fake Pharmacy", said[-1])
         check(any("overpass-api.de" in url and "pharmacy" in url for url in osm) and not google,
-              "without a key it asks OpenStreetMap, not Google", osm)
-        check(said[-1].startswith("Walking to Fake Pharmacy, the nearest pharmacy, 200 metres"),
-              "and walks you there", said[-1])
+              "it asks OpenStreetMap for the nearest pharmacy, not Google", osm)
+        time.sleep(0.3)
+        check(blue_arrow("#nav-overlay")["n"] > 500 and blue_arrow("#right-eye")["n"] > 500,
+              "and shows the real-time arrow in both eyes")
         say_and_wait("stop", "Navigation stopped")
+
+        # 7. When Google Maps denies the request (403), OpenStreetMap fallback takes over
+        page.evaluate("localStorage.setItem('visionAid.googleMapsKey', 'BAD-KEY')")
+        deny_google[0] = True
+        osm.clear()
+        said = say_and_wait("take me to the nearest pharmacy", "Walking to Fake Pharmacy")
+        check("Walking to Fake Pharmacy" in said[-1] and len(osm) >= 2,
+              "when Google Maps refuses (403), OpenStreetMap fallback navigates", said[-1])
+        said = say_and_wait("can you cancel directions to Fake Pharmacy please", "Navigation stopped")
+        check(not page.evaluate("navigationActive()"), "'cancel directions to <place>' stops navigation")
+        said = say_and_wait("cancel directions", "No active directions")
+        check("No active directions" in said[-1], "cancelling when idle explains there are no active directions", said[-1])
 
         check(not errors, "no script errors", errors[:3])
         context.close()

@@ -141,17 +141,39 @@ const NO_ANSWER = /^(?:no|nope|no thanks|no thank you|never mind|nevermind|not n
 
 // Said while navigating.
 const NAVIGATION_STOP_COMMANDS = new Set([
-    'stop', 'cancel', 'stop navigation', 'stop navigating', 'cancel navigation',
-    'end navigation', 'exit navigation', 'stop the navigation', 'stop directions',
-    'cancel directions', 'stop the directions', 'stop route', 'cancel route',
-    'stop guiding', 'stop guiding me', 'im here', 'i am here', 'i have arrived', 'ive arrived'
+    'stop', 'cancel', 'nevermind', 'never mind', 'abort',
+    'stop navigation', 'stop navigating', 'cancel navigation', 'cancel navigating',
+    'end navigation', 'exit navigation', 'quit navigation', 'turn off navigation',
+    'stop the navigation', 'stop directions', 'cancel directions', 'stop the directions',
+    'cancel the directions', 'cancel my directions', 'stop route', 'cancel route',
+    'cancel my route', 'stop guiding', 'stop guiding me', 'im here', 'i am here',
+    'i have arrived', 'ive arrived'
 ]);
+const EXPLICIT_CANCEL_PATTERN = /^(?:(?:cancel|stop|end|exit|quit|close|clear|abort|turn off|shut off|disable|dismiss|never ?mind(?: about)?) (?:the |my |these |this |all )?(?:navigation|navigating|directions|route|guiding|guidance|trip|walk)|(?:cancel|stop) (?:going|walking|taking me|guiding me))(?: (?:to|for|toward|towards) .+)?$/;
 const NAVIGATION_STATUS_COMMANDS = new Set([
     'repeat', 'say again', 'say that again', 'again', 'how far', 'how far is it',
     'how much further', 'how much farther', 'how far now', 'how far to go',
     'whats next', 'what is next', 'next', 'next step', 'directions', 'where am i going',
     'where to', 'where now', 'which way', 'which way now'
 ]);
+
+function stripNavigationWrapper(text) {
+    return normaliseRequest(text)
+        .replace(NAVIGATION_PREFIX, '')
+        .replace(TRAILING_WORDS, '')
+        .trim();
+}
+
+function isExplicitNavigationCancel(text) {
+    const cleaned = stripNavigationWrapper(text);
+    return EXPLICIT_CANCEL_PATTERN.test(cleaned) ||
+        (NAVIGATION_STOP_COMMANDS.has(cleaned) && !new Set(['stop', 'cancel', 'nevermind', 'never mind', 'abort']).has(cleaned));
+}
+
+function isNavigationCancelRequest(text) {
+    const cleaned = stripNavigationWrapper(text);
+    return NAVIGATION_STOP_COMMANDS.has(cleaned) || EXPLICIT_CANCEL_PATTERN.test(cleaned);
+}
 
 
 // ---------- Understanding the request ----------
@@ -429,10 +451,11 @@ function spokenDistance(meters) {
     return km === 1 ? '1 kilometre' : `${km} kilometres`;
 }
 
-// For the screen: "20 m", "1.2 km".
+// For the screen: "18 m", "1.24 km" (updates every 1 m / 10 m as you walk).
 function shortDistance(meters) {
-    if (meters < 1000) return `${Math.max(5, Math.round(meters / 5) * 5)} m`;
-    return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
+    if (!Number.isFinite(meters)) return '';
+    if (meters < 1000) return `${Math.max(0, Math.round(meters))} m`;
+    return `${(meters / 1000).toFixed(2)} km`;
 }
 
 function spokenMinutes(seconds) {
@@ -588,12 +611,19 @@ function createGuide(route, place) {
             : bearingDegrees(position, route.end);
         const relative = heading === null ? null : wrapDegrees(bearing - heading);
 
+        const remaining = offRoute
+            ? Math.min(toEnd, Math.max(0, route.length - where.along) + where.distance)
+            : Math.max(0, route.length - state.along);
+        const turnDistance = offRoute
+            ? Math.max(0, route.steps[turn.index].endAlong - where.along) + where.distance
+            : turn.distance;
+
         result.arrow = {
             bearing,
             relative,
             offRoute,
-            remaining: Math.max(0, route.length - state.along),
-            turnDistance: turn.distance,
+            remaining,
+            turnDistance,
             turnAngle: turn.next ? maneuverAngle(turn.next.maneuver) : 0,
             nextInstruction: turn.next ? turn.next.instruction : '',
             destination: place.name
@@ -708,18 +738,25 @@ const ROUTE_FIELDS = [
 ].join(',');
 
 async function findWalkingRoute(here, place, key) {
-    if (!key) return findWalkingRouteOsm(here, place);
-    const destination = place.id
-        ? { placeId: place.id }
-        : { location: { latLng: { latitude: place.location.lat, longitude: place.location.lng } } };
-    const data = await mapsRequest(ROUTES_URL, ROUTE_FIELDS, {
-        origin: { location: { latLng: { latitude: here.lat, longitude: here.lng } } },
-        destination,
-        travelMode: 'WALK',
-        languageCode: 'en-US',
-        units: 'METRIC'
-    }, key);
-    return data.routes?.length ? buildRoute(data.routes[0]) : null;
+    if (key) {
+        try {
+            const destination = place.id
+                ? { placeId: place.id }
+                : { location: { latLng: { latitude: place.location.lat, longitude: place.location.lng } } };
+            const data = await mapsRequest(ROUTES_URL, ROUTE_FIELDS, {
+                origin: { location: { latLng: { latitude: here.lat, longitude: here.lng } } },
+                destination,
+                travelMode: 'WALK',
+                polylineQuality: 'HIGH_QUALITY',
+                languageCode: 'en-US',
+                units: 'METRIC'
+            }, key);
+            if (data.routes?.length) return buildRoute(data.routes[0]);
+        } catch (error) {
+            console.warn('Google Routes failed, falling back to OpenStreetMap:', error);
+        }
+    }
+    return findWalkingRouteOsm(here, place);
 }
 
 
@@ -903,6 +940,12 @@ function currentHeading() {
     return null;
 }
 
+function currentCompassHeading() {
+    return compass.heading !== null && performance.now() - compass.at < COMPASS_FRESH_MS
+        ? compass.heading
+        : null;
+}
+
 function startCompass() {
     if (typeof window.addEventListener !== 'function') return;
     // Chrome on Android: alpha measured from north.
@@ -911,16 +954,21 @@ function startCompass() {
         const heading = cameraHeading(event.alpha, event.beta, event.gamma);
         if (heading !== null) setCompassHeading(heading);
     });
-    // Safari on iPhone gives the compass heading directly.
+    // Safari gives webkitCompassHeading; some browsers report absolute alpha on deviceorientation.
     window.addEventListener('deviceorientation', (event) => {
         if (typeof event.webkitCompassHeading === 'number' && event.webkitCompassHeading >= 0) {
             setCompassHeading(event.webkitCompassHeading);
+            return;
+        }
+        if (event.absolute && event.alpha !== null && event.beta !== null && event.gamma !== null) {
+            const heading = cameraHeading(event.alpha, event.beta, event.gamma);
+            if (heading !== null) setCompassHeading(heading);
         }
     });
     // Safari only gives the compass after asking, and only from a tap.
     document.addEventListener('pointerdown', () => {
         const ask = window.DeviceOrientationEvent?.requestPermission;
-        if (typeof ask === 'function') ask.call(window.DeviceOrientationEvent).catch(() => {});
+        if (typeof ask === 'function') ask.call(window.DeviceOrientationEvent, true).catch(() => {});
     }, { once: true, capture: true });
 }
 
@@ -1096,6 +1144,8 @@ let startingPoint = null; // { name, location, at }: where the user said they ar
 let pendingRequest = null; // { request, at }: waiting for the user to say where they are
 let noLocationAt = -Infinity; // when the device last couldn't say where it is
 let offeredRequest = null; // { request, at }: "Do you want directions to ...?"
+let navigationGeneration = 0;
+let navigationPending = false;
 
 function navigationActive() {
     return navigation !== null;
@@ -1127,6 +1177,7 @@ function onNavigationFix(fix) {
     if (!navigation) return;
     const previous = navigation.lastFix;
     navigation.lastFix = fix;
+    navigation.lastFixAt = performance.now();
     if (headsetTracking) headsetTracking.onFix(positionOf(fix), fix.coords.accuracy || 50);
     if (fix.coords.heading !== null && !Number.isNaN(fix.coords.heading) && fix.coords.speed > 0.5) {
         gpsCourse.heading = fix.coords.heading;
@@ -1136,6 +1187,24 @@ function onNavigationFix(fix) {
         gpsCourse.at = performance.now();
     }
     guideOnce();
+}
+
+function pollNavigationPosition() {
+    if (!navigation || navigation.polling || !navigator.geolocation) return;
+    if (performance.now() - navigation.lastFixAt < 2500) return;
+    if (performance.now() - noLocationAt < NO_LOCATION_FOR_MS) return; // e.g. a Quest
+    const current = navigation;
+    current.polling = true;
+    navigator.geolocation.getCurrentPosition(
+        (fix) => {
+            current.polling = false;
+            if (navigation === current) onNavigationFix(fix);
+        },
+        () => {
+            current.polling = false;
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 4000 }
+    );
 }
 
 // Where the user is now: from the headset's tracking, or the latest fix.
@@ -1204,6 +1273,8 @@ async function reroute() {
 }
 
 function stopNavigation(announce = true) {
+    navigationGeneration++;
+    navigationPending = false;
     if (!navigation) return;
     // The next walk starts from here.
     if (navigation.here && headsetTracking) {
@@ -1222,60 +1293,87 @@ function stopNavigation(announce = true) {
 async function startNavigation(request) {
     // Without a Google Maps key, OpenStreetMap is used.
     const key = mapsApiKey();
+    const generation = ++navigationGeneration;
+    navigationPending = true;
     const finding = speakAsync(`Finding ${describeRequest(request)}.`);
-    const { fix, here, accuracy } = await whereToStart(request, finding);
+    try {
+        const { fix, here, accuracy } = await whereToStart(request, finding);
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
 
-    const place = request.kind === 'known'
-        ? request.place
-        : await findPlace(request, here, key);
-    if (!place) {
+        let place = null;
+        let activeKey = key;
+        if (request.kind === 'known') {
+            place = request.place;
+        } else if (activeKey) {
+            try {
+                place = await findPlace(request, here, activeKey);
+            } catch (error) {
+                console.warn('Google Places failed, falling back to OpenStreetMap:', error);
+                activeKey = '';
+            }
+        }
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        if (!place && request.kind !== 'known') {
+            place = await findPlaceOsm(request, here);
+        }
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        if (!place) {
+            await finding;
+            throw new NavigationError(`Sorry, I couldn't find ${describeRequest(request)} near you.`);
+        }
+
+        const route = await findWalkingRoute(here, place, activeKey);
         await finding;
-        throw new NavigationError(`Sorry, I couldn't find ${describeRequest(request)} near you.`);
-    }
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        if (!route) {
+            throw new NavigationError(`Sorry, I couldn't find a walking route to ${place.name}.`);
+        }
 
-    const route = await findWalkingRoute(here, place, key);
-    await finding;
-    if (!route) {
-        throw new NavigationError(`Sorry, I couldn't find a walking route to ${place.name}.`);
-    }
+        stopNavigation(false);
+        const guide = createGuide(route, place);
+        const first = guide.update({
+            position: here, accuracy, heading: currentHeading(), now: performance.now()
+        });
+        if (first.arrived) return `You are already at ${place.name}.`;
 
-    stopNavigation(false);
-    const guide = createGuide(route, place);
-    const first = guide.update({
-        position: here, accuracy, heading: currentHeading(), now: performance.now()
-    });
-    if (first.arrived) return `You are already at ${place.name}.`;
+        navigation = {
+            guide, request, place, key: activeKey,
+            here, accuracy,
+            watchId: null,
+            timer: null,
+            lastFix: fix,
+            lastFixAt: performance.now(),
+            lastReroute: performance.now(),
+            rerouting: false,
+            polling: false
+        };
+        const tracking = headsetTracking && headsetTracking.begin(here, accuracy, routeBearingAt(route, 0));
+        if (navigator.geolocation) {
+            navigation.watchId = navigator.geolocation.watchPosition(
+                onNavigationFix,
+                error => console.warn('Location error while navigating:', error),
+                { enableHighAccuracy: true, maximumAge: 0, timeout: POSITION_TIMEOUT_MS }
+            );
+        }
+        // Refresh guidance and poll GPS if watchPosition stalls while moving.
+        navigation.timer = setInterval(() => {
+            guideOnce();
+            pollNavigationPosition();
+        }, 500);
+        showStatus();
 
-    navigation = {
-        guide, request, place, key,
-        here, accuracy,
-        watchId: null,
-        timer: null,
-        lastFix: fix,
-        lastReroute: performance.now(),
-        rerouting: false
-    };
-    const tracking = headsetTracking && headsetTracking.begin(here, accuracy, routeBearingAt(route, 0));
-    if (navigator.geolocation) {
-        navigation.watchId = navigator.geolocation.watchPosition(
-            onNavigationFix,
-            error => console.warn('Location error while navigating:', error),
-            { enableHighAccuracy: true, maximumAge: 1000, timeout: POSITION_TIMEOUT_MS }
-        );
+        let reply = guide.opening();
+        if (tracking && headsetTracking.heading() === null) {
+            reply += " Once you've walked a few steps that way, I'll know which way you are facing.";
+        }
+        if (!cautionGiven) {
+            cautionGiven = true;
+            reply += ' Directions are approximate, so stay alert for traffic and crossings.';
+        }
+        return reply;
+    } finally {
+        if (generation === navigationGeneration) navigationPending = false;
     }
-    // The compass changes faster than GPS: check the direction every second.
-    navigation.timer = setInterval(guideOnce, 1000);
-    showStatus();
-
-    let reply = guide.opening();
-    if (tracking && headsetTracking.heading() === null) {
-        reply += " Once you've walked a few steps that way, I'll know which way you are facing.";
-    }
-    if (!cautionGiven) {
-        cautionGiven = true;
-        reply += ' Directions are approximate, so stay alert for traffic and crossings.';
-    }
-    return reply;
 }
 
 // Where the walk starts: the headset's tracking, a place the user named, or a
@@ -1325,7 +1423,15 @@ async function setStartingPoint(name) {
         // Look near where the user is going, or was last.
         const near = (pending && pending.kind === 'known' && pending.place.location) ||
             (navigation && navigation.here) || (startingPoint && startingPoint.location) || null;
-        place = await findPlace({ kind: 'search', query: name, nearest: false }, near, key);
+        const query = { kind: 'search', query: name, nearest: false };
+        if (key) {
+            try {
+                place = await findPlace(query, near, key);
+            } catch (error) {
+                console.warn('Google Places failed, falling back to OpenStreetMap:', error);
+            }
+        }
+        if (!place) place = await findPlaceOsm(query, near);
     }
     if (!place) return `Sorry, I couldn't find ${name}. Please say it another way.`;
 
@@ -1374,12 +1480,17 @@ async function handleNavigationCommand(transcripts) {
             return "Sorry, that didn't work. Please try again.";
         }
     }
-    if (navigation) {
-        if (NAVIGATION_STOP_COMMANDS.has(heard)) {
-            stopNavigation(false);
-            return 'Navigation stopped.';
-        }
-        if (NAVIGATION_STATUS_COMMANDS.has(heard)) return navigation.guide.summary();
+
+    const active = Boolean(navigation || navigationPending);
+    if (active && transcripts.some(isNavigationCancelRequest)) {
+        stopNavigation(false);
+        return 'Navigation stopped.';
+    }
+    if (!active && transcripts.some(isExplicitNavigationCancel)) {
+        return 'No active directions to cancel.';
+    }
+    if (navigation && transcripts.some(t => NAVIGATION_STATUS_COMMANDS.has(stripNavigationWrapper(t)))) {
+        return navigation.guide.summary();
     }
 
     if (offer && YES_ANSWER.test(heard)) return navigateTo(offer);
@@ -1409,39 +1520,73 @@ function clearNavigationLayer() {
     if (navigationCtx) navigationCtx.clearRect(0, 0, navigationLayer.width, navigationLayer.height);
 }
 
-// An arrow pointing the way, drawn on the camera view: straight up = ahead.
+// Modern translucent blue AR chevron pointing the way: straight up = ahead.
 function drawArrow(context, x, y, size, angle) {
     context.save();
     context.translate(x, y);
     context.rotate(toRadians(angle));
+
+    // Subtle AR compass halo ring around the arrow.
     context.beginPath();
-    context.moveTo(0, -size);
-    context.lineTo(size * 0.62, -size * 0.1);
-    context.lineTo(size * 0.22, -size * 0.1);
-    context.lineTo(size * 0.22, size * 0.85);
-    context.lineTo(-size * 0.22, size * 0.85);
-    context.lineTo(-size * 0.22, -size * 0.1);
-    context.lineTo(-size * 0.62, -size * 0.1);
-    context.closePath();
-    context.lineJoin = 'round';
-    context.lineWidth = size * 0.12;
-    context.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    context.arc(0, -size * 0.12, size * 0.96, 0, Math.PI * 2);
+    context.lineWidth = Math.max(2, size * 0.045);
+    context.strokeStyle = 'rgba(56, 189, 248, 0.28)';
     context.stroke();
-    context.fillStyle = '#ffd400';
+
+    // Soft outer glow for legibility on bright or dark backgrounds.
+    context.shadowColor = 'rgba(14, 165, 233, 0.75)';
+    context.shadowBlur = size * 0.24;
+
+    // Sleek swept navigation dart.
+    context.beginPath();
+    context.moveTo(0, -size * 1.05);
+    context.lineTo(size * 0.64, size * 0.34);
+    context.quadraticCurveTo(size * 0.24, size * 0.12, 0, size * 0.05);
+    context.quadraticCurveTo(-size * 0.24, size * 0.12, -size * 0.64, size * 0.34);
+    context.closePath();
+
+    const grad = context.createLinearGradient(0, -size * 1.05, 0, size * 0.35);
+    grad.addColorStop(0, '#7dd3fc');   // bright sky-cyan tip
+    grad.addColorStop(0.45, '#0ea5e9'); // electric azure
+    grad.addColorStop(1, '#1d4ed8');   // deep cobalt base
+
+    context.lineJoin = 'round';
+    context.lineWidth = size * 0.09;
+    context.strokeStyle = 'rgba(8, 22, 48, 0.85)';
+    context.stroke();
+    context.fillStyle = grad;
     context.fill();
+
+    // Crisp inner highlight along the top bevel.
+    context.shadowBlur = 0;
+    context.beginPath();
+    context.moveTo(0, -size * 0.86);
+    context.lineTo(size * 0.42, size * 0.08);
+    context.lineTo(0, -size * 0.12);
+    context.lineTo(-size * 0.42, size * 0.08);
+    context.closePath();
+    context.fillStyle = 'rgba(224, 242, 254, 0.28)';
+    context.fill();
+
     context.restore();
 }
 
 function drawLabel(context, text, x, y, size) {
-    context.font = `bold ${Math.round(size)}px Arial, sans-serif`;
+    context.font = `600 ${Math.round(size)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif`;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.lineJoin = 'round';
-    context.lineWidth = size * 0.25;
-    context.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+    context.lineWidth = size * 0.24;
+    context.strokeStyle = 'rgba(6, 15, 32, 0.9)';
     context.strokeText(text, x, y);
-    context.fillStyle = '#ffffff';
+    context.fillStyle = '#f0f9ff';
     context.fillText(text, x, y);
+}
+
+function headingName(heading) {
+    if (heading === null) return 'Facing direction unavailable';
+    const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return `Facing ${directions[Math.round(heading / 45) % directions.length]} (${Math.round(heading)}°)`;
 }
 
 function shorten(text, length) {
@@ -1485,6 +1630,7 @@ function drawNavigation() {
         (heading === null ? ' (no compass)' : '');
     drawLabel(navigationCtx, line1, width / 2, height * 0.87, unit * 0.055);
     drawLabel(navigationCtx, line2, width / 2, height * 0.94, unit * 0.04);
+    drawLabel(navigationCtx, headingName(currentCompassHeading()), width / 2, height * 0.80, unit * 0.042);
 
     // A beep from the side the path is on, when facing away from it.
     const now = performance.now();
