@@ -290,7 +290,10 @@ def main():
         said = say_and_wait("take me to the nearest pharmacy", "Walking to Fake Pharmacy")
         check("Walking to Fake Pharmacy" in said[-1] and len(osm) >= 2,
               "when Google Maps refuses (403), OpenStreetMap fallback navigates", said[-1])
-        say_and_wait("stop", "Navigation stopped")
+        said = say_and_wait("can you cancel directions to Fake Pharmacy please", "Navigation stopped")
+        check(not page.evaluate("navigationActive()"), "'cancel directions to <place>' stops navigation")
+        said = say_and_wait("cancel directions", "No active directions")
+        check("No active directions" in said[-1], "cancelling when idle explains there are no active directions", said[-1])
 
         check(not errors, "no script errors", errors[:3])
         context.close()

@@ -110,17 +110,39 @@ const PLACE_QUESTION = /^(?:where is|wheres|where are|find|locate|look for|looki
 
 // Said while navigating.
 const NAVIGATION_STOP_COMMANDS = new Set([
-    'stop', 'cancel', 'stop navigation', 'stop navigating', 'cancel navigation',
-    'end navigation', 'exit navigation', 'stop the navigation', 'stop directions',
-    'cancel directions', 'stop the directions', 'stop route', 'cancel route',
-    'stop guiding', 'stop guiding me', 'im here', 'i am here', 'i have arrived', 'ive arrived'
+    'stop', 'cancel', 'nevermind', 'never mind', 'abort',
+    'stop navigation', 'stop navigating', 'cancel navigation', 'cancel navigating',
+    'end navigation', 'exit navigation', 'quit navigation', 'turn off navigation',
+    'stop the navigation', 'stop directions', 'cancel directions', 'stop the directions',
+    'cancel the directions', 'cancel my directions', 'stop route', 'cancel route',
+    'cancel my route', 'stop guiding', 'stop guiding me', 'im here', 'i am here',
+    'i have arrived', 'ive arrived'
 ]);
+const EXPLICIT_CANCEL_PATTERN = /^(?:(?:cancel|stop|end|exit|quit|close|clear|abort|turn off|shut off|disable|dismiss|never ?mind(?: about)?) (?:the |my |these |this |all )?(?:navigation|navigating|directions|route|guiding|guidance|trip|walk)|(?:cancel|stop) (?:going|walking|taking me|guiding me))(?: (?:to|for|toward|towards) .+)?$/;
 const NAVIGATION_STATUS_COMMANDS = new Set([
     'repeat', 'say again', 'say that again', 'again', 'how far', 'how far is it',
     'how much further', 'how much farther', 'how far now', 'how far to go',
     'whats next', 'what is next', 'next', 'next step', 'directions', 'where am i going',
     'where to', 'where now', 'which way', 'which way now'
 ]);
+
+function stripNavigationWrapper(text) {
+    return normaliseRequest(text)
+        .replace(NAVIGATION_PREFIX, '')
+        .replace(TRAILING_WORDS, '')
+        .trim();
+}
+
+function isExplicitNavigationCancel(text) {
+    const cleaned = stripNavigationWrapper(text);
+    return EXPLICIT_CANCEL_PATTERN.test(cleaned) ||
+        (NAVIGATION_STOP_COMMANDS.has(cleaned) && !new Set(['stop', 'cancel', 'nevermind', 'never mind', 'abort']).has(cleaned));
+}
+
+function isNavigationCancelRequest(text) {
+    const cleaned = stripNavigationWrapper(text);
+    return NAVIGATION_STOP_COMMANDS.has(cleaned) || EXPLICIT_CANCEL_PATTERN.test(cleaned);
+}
 
 
 // ---------- Understanding the request ----------
@@ -892,6 +914,8 @@ function startCompass() {
 let navigation = null;   // { guide, request, watchId, timer, lastFix, lastReroute, rerouting }
 let navigationSaid = []; // waits while a voice command is in progress
 let cautionGiven = false;
+let navigationGeneration = 0;
+let navigationPending = false;
 
 function navigationActive() {
     return navigation !== null;
@@ -995,6 +1019,8 @@ async function reroute() {
 }
 
 function stopNavigation(announce = true) {
+    navigationGeneration++;
+    navigationPending = false;
     if (!navigation) return;
     if (navigation.watchId !== null) navigator.geolocation.clearWatch(navigation.watchId);
     clearInterval(navigation.timer);
@@ -1012,94 +1038,107 @@ async function startNavigation(request) {
         throw new NavigationError("Sorry, this device can't tell me where you are.");
     }
 
+    const generation = ++navigationGeneration;
+    navigationPending = true;
     const finding = speakAsync(`Finding ${describeRequest(request)}.`);
-    let fix;
     try {
-        fix = await currentPosition();
-    } catch (error) {
-        console.error('Location error:', error);
-        await finding;
-        throw new NavigationError(
-            error.code === 1
-                ? 'Please allow location access, then try again.'
-                : "Sorry, I couldn't find where you are. Please try again outside."
-        );
-    }
-    const here = positionOf(fix);
-
-    let place = null;
-    let activeKey = key;
-    if (request.kind === 'known') {
-        place = request.place;
-    } else if (activeKey) {
+        let fix;
         try {
-            place = await findPlace(request, here, activeKey);
+            fix = await currentPosition();
         } catch (error) {
-            console.warn('Google Places failed, falling back to OpenStreetMap:', error);
-            activeKey = '';
+            console.error('Location error:', error);
+            await finding;
+            throw new NavigationError(
+                error.code === 1
+                    ? 'Please allow location access, then try again.'
+                    : "Sorry, I couldn't find where you are. Please try again outside."
+            );
         }
-    }
-    if (!place && request.kind !== 'known') {
-        place = await findPlaceOSM(request, here);
-    }
-    if (!place) {
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        const here = positionOf(fix);
+
+        let place = null;
+        let activeKey = key;
+        if (request.kind === 'known') {
+            place = request.place;
+        } else if (activeKey) {
+            try {
+                place = await findPlace(request, here, activeKey);
+            } catch (error) {
+                console.warn('Google Places failed, falling back to OpenStreetMap:', error);
+                activeKey = '';
+            }
+        }
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        if (!place && request.kind !== 'known') {
+            place = await findPlaceOSM(request, here);
+        }
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        if (!place) {
+            await finding;
+            throw new NavigationError(`Sorry, I couldn't find ${describeRequest(request)} near you.`);
+        }
+
+        const route = await findWalkingRoute(here, place, activeKey);
         await finding;
-        throw new NavigationError(`Sorry, I couldn't find ${describeRequest(request)} near you.`);
+        if (generation !== navigationGeneration) return 'Navigation stopped.';
+        if (!route) {
+            throw new NavigationError(`Sorry, I couldn't find a walking route to ${place.name}.`);
+        }
+
+        stopNavigation(false);
+        const guide = createGuide(route, place);
+        const first = guide.update({
+            position: here, accuracy: fix.coords.accuracy || 10, heading: currentHeading(), now: performance.now()
+        });
+        if (first.arrived) return `You are already at ${place.name}.`;
+
+        navigation = {
+            guide, request, place, key: activeKey,
+            watchId: null,
+            timer: null,
+            lastFix: fix,
+            lastFixAt: performance.now(),
+            lastReroute: performance.now(),
+            rerouting: false,
+            polling: false
+        };
+        navigation.watchId = navigator.geolocation.watchPosition(
+            onNavigationFix,
+            error => console.warn('Location error while navigating:', error),
+            { enableHighAccuracy: true, maximumAge: 0, timeout: POSITION_TIMEOUT_MS }
+        );
+        // Refresh guidance and poll GPS if watchPosition stalls while moving.
+        navigation.timer = setInterval(() => {
+            guideOnce();
+            pollNavigationPosition();
+        }, 500);
+        showStatus();
+
+        let reply = guide.opening();
+        if (!cautionGiven) {
+            cautionGiven = true;
+            reply += ' Directions are approximate, so stay alert for traffic and crossings.';
+        }
+        return reply;
+    } finally {
+        if (generation === navigationGeneration) navigationPending = false;
     }
-
-    const route = await findWalkingRoute(here, place, activeKey);
-    await finding;
-    if (!route) {
-        throw new NavigationError(`Sorry, I couldn't find a walking route to ${place.name}.`);
-    }
-
-    stopNavigation(false);
-    const guide = createGuide(route, place);
-    const first = guide.update({
-        position: here, accuracy: fix.coords.accuracy || 10, heading: currentHeading(), now: performance.now()
-    });
-    if (first.arrived) return `You are already at ${place.name}.`;
-
-    navigation = {
-        guide, request, place, key: activeKey,
-        watchId: null,
-        timer: null,
-        lastFix: fix,
-        lastFixAt: performance.now(),
-        lastReroute: performance.now(),
-        rerouting: false,
-        polling: false
-    };
-    navigation.watchId = navigator.geolocation.watchPosition(
-        onNavigationFix,
-        error => console.warn('Location error while navigating:', error),
-        { enableHighAccuracy: true, maximumAge: 0, timeout: POSITION_TIMEOUT_MS }
-    );
-    // Refresh guidance and poll GPS if watchPosition stalls while moving.
-    navigation.timer = setInterval(() => {
-        guideOnce();
-        pollNavigationPosition();
-    }, 500);
-    showStatus();
-
-    let reply = guide.opening();
-    if (!cautionGiven) {
-        cautionGiven = true;
-        reply += ' Directions are approximate, so stay alert for traffic and crossings.';
-    }
-    return reply;
 }
 
 // Called by voiceControls.js with what the user said. Returns the reply, or
 // null if the command isn't about navigation.
 async function handleNavigationCommand(transcripts) {
-    const heard = normaliseRequest(transcripts[0]);
-    if (navigation) {
-        if (NAVIGATION_STOP_COMMANDS.has(heard)) {
-            stopNavigation(false);
-            return 'Navigation stopped.';
-        }
-        if (NAVIGATION_STATUS_COMMANDS.has(heard)) return navigation.guide.summary();
+    const active = Boolean(navigation || navigationPending);
+    if (active && transcripts.some(isNavigationCancelRequest)) {
+        stopNavigation(false);
+        return 'Navigation stopped.';
+    }
+    if (!active && transcripts.some(isExplicitNavigationCancel)) {
+        return 'No active directions to cancel.';
+    }
+    if (navigation && transcripts.some(t => NAVIGATION_STATUS_COMMANDS.has(stripNavigationWrapper(t)))) {
+        return navigation.guide.summary();
     }
 
     const request = transcripts
