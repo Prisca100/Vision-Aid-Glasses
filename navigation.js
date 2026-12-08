@@ -386,10 +386,11 @@ function spokenDistance(meters) {
     return km === 1 ? '1 kilometre' : `${km} kilometres`;
 }
 
-// For the screen: "20 m", "1.2 km".
+// For the screen: "18 m", "1.24 km" (updates every 1 m / 10 m as you walk).
 function shortDistance(meters) {
-    if (meters < 1000) return `${Math.max(5, Math.round(meters / 5) * 5)} m`;
-    return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
+    if (!Number.isFinite(meters)) return '';
+    if (meters < 1000) return `${Math.max(0, Math.round(meters))} m`;
+    return `${(meters / 1000).toFixed(2)} km`;
 }
 
 function spokenMinutes(seconds) {
@@ -545,12 +546,19 @@ function createGuide(route, place) {
             : bearingDegrees(position, route.end);
         const relative = heading === null ? null : wrapDegrees(bearing - heading);
 
+        const remaining = offRoute
+            ? Math.min(toEnd, Math.max(0, route.length - where.along) + where.distance)
+            : Math.max(0, route.length - state.along);
+        const turnDistance = offRoute
+            ? Math.max(0, route.steps[turn.index].endAlong - where.along) + where.distance
+            : turn.distance;
+
         result.arrow = {
             bearing,
             relative,
             offRoute,
-            remaining: Math.max(0, route.length - state.along),
-            turnDistance: turn.distance,
+            remaining,
+            turnDistance,
             turnAngle: turn.next ? maneuverAngle(turn.next.maneuver) : 0,
             nextInstruction: turn.next ? turn.next.instruction : '',
             destination: place.name
@@ -915,6 +923,7 @@ function onNavigationFix(fix) {
     if (!navigation) return;
     const previous = navigation.lastFix;
     navigation.lastFix = fix;
+    navigation.lastFixAt = performance.now();
     if (fix.coords.heading !== null && !Number.isNaN(fix.coords.heading) && fix.coords.speed > 0.5) {
         gpsCourse.heading = fix.coords.heading;
         gpsCourse.at = performance.now();
@@ -923,6 +932,23 @@ function onNavigationFix(fix) {
         gpsCourse.at = performance.now();
     }
     guideOnce();
+}
+
+function pollNavigationPosition() {
+    if (!navigation || navigation.polling || !navigator.geolocation) return;
+    if (performance.now() - navigation.lastFixAt < 2500) return;
+    const current = navigation;
+    current.polling = true;
+    navigator.geolocation.getCurrentPosition(
+        (fix) => {
+            current.polling = false;
+            if (navigation === current) onNavigationFix(fix);
+        },
+        () => {
+            current.polling = false;
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 4000 }
+    );
 }
 
 function guideOnce() {
@@ -1039,16 +1065,21 @@ async function startNavigation(request) {
         watchId: null,
         timer: null,
         lastFix: fix,
+        lastFixAt: performance.now(),
         lastReroute: performance.now(),
-        rerouting: false
+        rerouting: false,
+        polling: false
     };
     navigation.watchId = navigator.geolocation.watchPosition(
         onNavigationFix,
         error => console.warn('Location error while navigating:', error),
-        { enableHighAccuracy: true, maximumAge: 1000, timeout: POSITION_TIMEOUT_MS }
+        { enableHighAccuracy: true, maximumAge: 0, timeout: POSITION_TIMEOUT_MS }
     );
-    // The compass changes faster than GPS: check the direction every second.
-    navigation.timer = setInterval(guideOnce, 1000);
+    // Refresh guidance and poll GPS if watchPosition stalls while moving.
+    navigation.timer = setInterval(() => {
+        guideOnce();
+        pollNavigationPosition();
+    }, 500);
     showStatus();
 
     let reply = guide.opening();
