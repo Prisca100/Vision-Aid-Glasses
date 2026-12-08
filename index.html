@@ -49,6 +49,29 @@
         }
         #status { font-size: 13px; color: #ccc; }
         body.headset-mode #controls { opacity: 0.25; } /* Dim HUD in headset */
+        #immersive-btn { background: #1a9c4a; }
+
+        /* Typing instead of talking */
+        #type-form {
+            position: fixed;
+            top: 70px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 100;
+            background: rgba(17, 17, 17, 0.8);
+            padding: 8px;
+            border-radius: 8px;
+            display: flex;
+            gap: 8px;
+        }
+        #type-form[hidden] { display: none; }
+        #type-input {
+            width: min(60vw, 320px);
+            padding: 10px;
+            font-size: 16px;
+            border: none;
+            border-radius: 6px;
+        }
 
         /* Fullscreen Side-by-Side Split Container */
         #stereo-wrapper {
@@ -100,6 +123,19 @@
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"
             integrity="sha384-Gcu8U60SCeoyIiwfPwFy+eRexUuRRE9UYEXcm6vLDFVkGxcB1kk/gTv9FKTgoA6h"
             crossorigin="anonymous"></script>
+    <!-- three.js draws the immersive view. It's only downloaded on a headset. Pinned
+         like ONNX Runtime above: update both hashes if you change the version. -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js"
+        },
+        "integrity": {
+            "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js": "sha384-T/E3B9AvPtLn5PKD7aTSFqizQcA4kHDfU0lub7u0fvM4w9BMGcSb3yI7r5LqMAMn",
+            "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.core.js": "sha384-drH6BueSlcvoXCwAqWkNJvXwu2Ax3mnGOmZnIXaomedIw+uXSP9Bf/XIUINgLUW+"
+        }
+    }
+    </script>
 </head>
 <body>
         <div>
@@ -108,10 +144,20 @@
             </div>
             <div id="controls">
                 <button id="mic">Voice Find</button>
+                <button id="type-btn" aria-expanded="false" aria-controls="type-form">Type</button>
                 <button id="start-button">Start Camera</button>
                 <button id="fullscreen-btn">Fullscreen VR</button>
+                <button id="immersive-btn" hidden>Enter Immersive</button>
                 <p id="status" role="status">Camera Not Started</p>
             </div>
+
+            <form id="type-form" hidden>
+                <input id="type-input" type="text" list="class-list" autocomplete="off"
+                       enterkeyhint="search" placeholder="What are you looking for?"
+                       aria-label="What are you looking for?">
+                <datalist id="class-list"></datalist>
+                <button type="submit">Find</button>
+            </form>
 
             <div id="stereo-wrapper" data-tap-to-talk>
                 <!-- LEFT EYE (Your original container + IDs) -->
@@ -131,5 +177,6 @@
     <script src="./script.js"></script>
     <script src="./voiceControls.js"></script>
     <script src="./screenControls.js"></script>
+    <script type="module" src="./immersive.js"></script>
 </body>
 </html>

@@ -1,14 +1,30 @@
 // Voice Find: listens for a command and picks the object to look for.
 //
 // 1. Listen with the browser's speech recognition, which uses the phone's own
-//    microphone. If the browser can't do that, server.py listens instead.
+//    microphone. Browsers without it, like the Meta Quest's, record the
+//    microphone here and server.py transcribes the recording. If that isn't
+//    possible either, server.py listens with the computer's microphone.
 // 2. If the user just named an object ("find my phone"), match it right here.
 // 3. Otherwise ("the thing I drink from"), server.py asks Gemini.
 //
-// Steps 1 and 2 don't need server.py, so they also work on GitHub Pages.
+// Typed commands skip step 1.
+//
+// Step 2, and step 1 in browsers with speech recognition, don't need server.py,
+// so they also work on GitHub Pages.
 
 const LISTEN_TIMEOUT_MS = 10000;
 const SERVER_TIMEOUT_MS = 40000;
+
+// Recording stops once the user has been quiet this long after speaking. If it
+// never hears anything louder than the background, it stops after
+// WAIT_FOR_SPEECH_MS and lets the speech model decide.
+const END_OF_SPEECH_MS = 900;
+const WAIT_FOR_SPEECH_MS = 5000;
+const MAX_RECORDING_MS = 10000;
+
+// Loudness (RMS) that counts as speech. A Quest 3S microphone measured about
+// 0.002 in a quiet room.
+const SPEECH_LEVEL = 0.008;
 
 // Other names for the model's classes. Only add names that always mean the same
 // object. Gemini handles anything less clear.
@@ -120,6 +136,16 @@ async function listenForCommand() {
         }
     }
 
+    if (navigator.mediaDevices) {
+        try {
+            return [await recordAndTranscribe()];
+        } catch (error) {
+            if (error instanceof VoiceError) throw error;
+            // There's no server, or it can't transcribe.
+            console.warn('Could not transcribe a recording:', error);
+        }
+    }
+
     try {
         return [(await postToServer('./listen')).transcript];
     } catch (error) {
@@ -164,6 +190,154 @@ function listenInBrowser() {
 
         recognition.start();
     });
+}
+
+// Records one command with this device's microphone, and has server.py turn it
+// into text.
+async function recordAndTranscribe() {
+    const samples = await recordCommand();
+    const response = await fetch('./transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: encodeWav(samples.data, samples.rate),
+        signal: AbortSignal.timeout(SERVER_TIMEOUT_MS)
+    });
+
+    if (response.status === 422) {
+        throw new VoiceError("Sorry, I didn't catch that. Please try again.");
+    }
+    if (!response.ok) {
+        throw new Error(`./transcribe failed with status ${response.status}`);
+    }
+    return (await response.json()).transcript;
+}
+
+// Records from the microphone until the user stops talking. Returns the samples
+// and their sample rate.
+async function recordCommand() {
+    let micStream;
+    try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+    } catch (error) {
+        throw new VoiceError(
+            error.name === 'NotAllowedError'
+                ? LISTEN_ERROR_MESSAGES['not-allowed']
+                : LISTEN_ERROR_MESSAGES['audio-capture']
+        );
+    }
+
+    const audio = getAudioContext();
+    const source = audio.createMediaStreamSource(micStream);
+    // ScriptProcessorNode is old, but unlike an AudioWorklet it needs no
+    // separate file, and every browser this app runs in still has it.
+    const processor = audio.createScriptProcessor(2048, 1, 1);
+    const silence = audio.createGain();
+    silence.gain.value = 0; // It only runs while connected to the speakers.
+    source.connect(processor);
+    processor.connect(silence);
+    silence.connect(audio.destination);
+
+    document.dispatchEvent(new CustomEvent('vision-aid:voice', { detail: 'listening' }));
+
+    try {
+        return await new Promise((resolve, reject) => {
+            const chunks = [];
+            const started = performance.now();
+
+            let noise = null;      // Background loudness
+            let speechAt = null;   // When the user started talking
+            let quietSince = null;
+
+            // The audio isn't processed at all if the device has stopped its
+            // audio, as a Quest does when it isn't being worn.
+            setTimeout(() => {
+                reject(new VoiceError("Sorry, I couldn't use the microphone. Please try again."));
+            }, MAX_RECORDING_MS + 2000);
+
+            processor.onaudioprocess = (event) => {
+                const input = event.inputBuffer.getChannelData(0);
+                chunks.push(new Float32Array(input));
+
+                let sum = 0;
+                for (const value of input) sum += value * value;
+                const level = Math.sqrt(sum / input.length);
+                const now = performance.now();
+
+                // Follow the background level: down at once, up slowly so that
+                // speech doesn't count as background. Clearly louder is speech.
+                if (noise === null || level < noise) {
+                    noise = level;
+                } else {
+                    noise += (level - noise) * 0.01;
+                }
+                const loud = level > Math.max(SPEECH_LEVEL, noise * 4);
+
+                if (loud) {
+                    if (speechAt === null) speechAt = now;
+                    quietSince = null;
+                } else if (speechAt !== null && quietSince === null) {
+                    quietSince = now;
+                }
+
+                const finished =
+                    (quietSince !== null && now - quietSince > END_OF_SPEECH_MS) ||
+                    (speechAt === null && now - started > WAIT_FOR_SPEECH_MS) ||
+                    now - started > MAX_RECORDING_MS;
+
+                if (finished) {
+                    resolve({ data: joinChunks(chunks), rate: audio.sampleRate });
+                }
+            };
+        });
+    } finally {
+        processor.onaudioprocess = null;
+        source.disconnect();
+        processor.disconnect();
+        silence.disconnect();
+        micStream.getTracks().forEach(track => track.stop());
+        document.dispatchEvent(new CustomEvent('vision-aid:voice', { detail: 'thinking' }));
+    }
+}
+
+function joinChunks(chunks) {
+    const joined = new Float32Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+        joined.set(chunk, offset);
+        offset += chunk.length;
+    }
+    return joined;
+}
+
+// Makes a mono 16-bit WAV file. server.py resamples it for the speech model.
+function encodeWav(samples, rate) {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const writeText = (offset, text) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+
+    writeText(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeText(8, 'WAVE');
+    writeText(12, 'fmt ');
+    view.setUint32(16, 16, true);       // Size of this section
+    view.setUint16(20, 1, true);        // PCM
+    view.setUint16(22, 1, true);        // Mono
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true); // Bytes per second
+    view.setUint16(32, 2, true);        // Bytes per sample
+    view.setUint16(34, 16, true);       // Bits per sample
+    writeText(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+
+    for (let i = 0; i < samples.length; i++) {
+        const value = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(44 + i * 2, value * 0x7fff, true);
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
 }
 
 async function postToServer(path, body = {}) {
@@ -224,21 +398,22 @@ async function runCommand(transcripts) {
 const mic_btn = document.getElementById('mic');
 const MIC_LABEL = mic_btn.textContent.trim();
 
-async function startVoiceFind() {
+// Runs one command. getTranscripts returns what the user said or typed.
+async function handleCommand(label, getTranscripts) {
     if (voiceBusy) return;
 
     voiceBusy = true;
     mic_btn.disabled = true;
     mic_btn.classList.add('listening');
-    setButtonLabel(mic_btn, 'Listening...');
+    setButtonLabel(mic_btn, label);
     unlockAudio();
 
     try {
         if (CLASS_NAMES.length === 0) {
             throw new VoiceError("I'm not ready yet. Please try again in a moment.");
         }
-        await speakAsync('Watchu looking for?');
-        const transcripts = await listenForCommand();
+        const transcripts = await getTranscripts();
+        document.dispatchEvent(new CustomEvent('vision-aid:heard', { detail: transcripts[0] }));
         await speakAsync(await runCommand(transcripts));
     } catch (error) {
         console.error('Voice command error:', error);
@@ -252,7 +427,22 @@ async function startVoiceFind() {
         mic_btn.disabled = false;
         mic_btn.classList.remove('listening');
         setButtonLabel(mic_btn, MIC_LABEL);
+        document.dispatchEvent(new CustomEvent('vision-aid:voice', { detail: 'idle' }));
     }
+}
+
+function startVoiceFind() {
+    return handleCommand('Listening...', async () => {
+        await speakAsync('Watchu looking for?');
+        return listenForCommand();
+    });
+}
+
+// For the keyboards: "bottle", "find my phone", "show everything".
+function runTypedCommand(text) {
+    text = String(text ?? '').trim();
+    if (!text) return Promise.resolve();
+    return handleCommand('Finding...', async () => [text]);
 }
 
 mic_btn.onclick = startVoiceFind;

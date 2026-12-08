@@ -13,6 +13,8 @@ the device. Voice commands do use online services: see [Voice commands](#voice-c
 
 ## Running it on a computer
 
+You need Python 3.10 or newer.
+
 ```
 pip install -r requirements.txt
 python server.py
@@ -20,7 +22,9 @@ python server.py
 
 Then open http://localhost:8000. You don't need a separate web server for the page.
 
-You need an internet connection, because the page downloads ONNX Runtime.
+You need an internet connection, because the page downloads ONNX Runtime. The
+first time the server starts, it also downloads its speech models (about 200 MB,
+see [Speech on the server](#speech-on-the-server)).
 
 ### Optional extras
 
@@ -48,6 +52,66 @@ In this mode, **tapping anywhere on the camera view starts Voice Find**, so a
 headset button that taps the screen works too. Leave fullscreen to bring the
 controls back to full brightness.
 
+## Running it on a Meta Quest 3 or 3S
+
+On a Quest, the app has an immersive view. You see the room through the headset,
+each object it finds is outlined and labelled where it really is, and the beeps
+come from the object's direction in 3D. When the object you asked for is out of
+view, a yellow arrow points to where it was last seen.
+
+### Setting it up
+
+1. Turn on developer mode for the headset in the Meta Horizon phone app.
+2. Connect the headset to the computer with a USB cable, and allow USB debugging
+   in the headset.
+3. Run `python server.py` on the computer, then
+   `adb reverse tcp:8000 tcp:8000`. `adb` comes with
+   [Android's platform tools](https://developer.android.com/tools/releases/platform-tools).
+   If the USB connection drops, run the `adb reverse` command again.
+4. Let the browser use the headset's cameras: in the headset's settings, allow
+   the **Headset cameras** permission for **Browser**, or run
+   `adb shell pm grant com.oculus.browser horizonos.permission.HEADSET_CAMERA`.
+   Without this, the browser only gets the camera that films your avatar.
+5. Open http://localhost:8000 in the Quest browser and tap **Enter Immersive**.
+   The first time, it asks to use the microphone, then you tap it again.
+
+### Using it
+
+Point at a button with a controller and pull the trigger, or point with your hand
+and pinch.
+
+| Button | What it does |
+| --- | --- |
+| Voice Find (or **A** / **X** on the controllers) | Ask for an object |
+| Keyboard (or **B** / **Y**) | Type instead. The green buttons above the keys are objects the app can find |
+| Show all | Show every object again |
+| Exit | Back to the browser |
+
+The menu follows you if you turn away from it.
+
+### What's different on a Quest
+
+- **Speech:** the Quest browser has no speech recognition or text to speech, so
+  `server.py` does both (see [Speech on the server](#speech-on-the-server)).
+  That means voice commands and spoken replies need the computer. On GitHub
+  Pages, you can still type.
+- **Where the boxes go:** the camera can't tell how far away an object is, so
+  the boxes are drawn 1.5 m away, in the right direction. The camera's position
+  in the headset is from a Quest 3S. See `CAMERA` in `immersive.js`.
+
+## Speech on the server
+
+Browsers without speech, like the Quest's, record the microphone and send the
+recording to `server.py`. It turns the recording into text with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper), and makes spoken
+replies with [Piper](https://github.com/OHF-Voice/piper1-gpl). Both run on the
+computer, so no audio is sent anywhere else.
+
+The models download the first time the server starts: about 140 MB for Whisper
+and 60 MB for the Piper voice, which goes in `speech_models/`. To use others, set
+`WHISPER_MODEL` (default `base.en`) or `PIPER_VOICE` (default
+`en_US-lessac-medium`) before starting the server.
+
 ## Voice commands
 
 | Say | What happens |
@@ -55,6 +119,8 @@ controls back to full brightness.
 | "Find my phone", "Where's the remote?" | Looks for that object. No server or API key is needed. |
 | "The thing I drink coffee from" | Asks Gemini, which needs `server.py` and an API key. |
 | "Show everything", "Stop" | Goes back to showing every object. |
+
+You can also type any of these: tap **Type**, or **Keyboard** in the immersive view.
 
 If it can't look for something, it says so and keeps looking for the previous object.
 
@@ -91,9 +157,11 @@ The app needs the standard YOLO11 output. Models exported with `end2end` or
 | `index.html` | The main page |
 | `index_copy.html` | Another design for the page, which uses the same scripts |
 | `script.js` | Camera, object detection, beeps and speech |
-| `voiceControls.js` | Voice commands |
-| `screenControls.js` | Right-eye view, fullscreen and tap to talk |
+| `voiceControls.js` | Voice and typed commands |
+| `screenControls.js` | Right-eye view, fullscreen, tap to talk and the typing box |
+| `immersive.js` | The immersive view for headsets like the Quest |
 | `server.py` | Serves the app and its voice commands |
+| `speech.py` | Speech to text and text to speech for browsers without them |
 | `language_control.py` | Gemini and the computer's microphone |
 | `export_module.py` | Exports a model and writes `model.json` |
 

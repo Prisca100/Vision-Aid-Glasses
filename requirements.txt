@@ -2,3 +2,6 @@ fastapi
 uvicorn
 google-genai
 httpx
+# Speech for browsers without it, such as the Meta Quest's (see speech.py)
+faster-whisper
+piper-tts

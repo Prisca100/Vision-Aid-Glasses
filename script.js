@@ -25,6 +25,10 @@ let CURRENT_TARGET_CLASS = -1;
 // so that they don't talk over the user.
 let voiceBusy = false;
 
+// Set by immersive.js while the headset's immersive view is open. It places each
+// detection in the room, and works out its direction from the user's head.
+let spatialView = null;
+
 const video = document.getElementById('video');
 const canvas = document.getElementById('overlay');
 const ctx = canvas.getContext('2d');
@@ -326,8 +330,9 @@ async function detectObjects(id) {
         detections = detections.filter(
             d => d.classId === CURRENT_TARGET_CLASS
         );
-        guideToTarget(detections);
     }
+    if (spatialView) spatialView.update(detections, frame);
+    if (CURRENT_TARGET_CLASS !== -1) guideToTarget(detections);
     drawDetections(detections);
 }
 
@@ -362,7 +367,9 @@ function preprocessFrame() {
         height,
         scale,
         padX,
-        padY
+        padY,
+        // The immersive view uses this to look up where the head was.
+        capturedAt: performance.now()
     };
 }
 
@@ -485,25 +492,33 @@ function beepInterval(offset) {
         Math.abs(offset) * (BEEP_INTERVAL_EDGE_MS - BEEP_INTERVAL_CENTRE_MS);
 }
 
+// Where a detection is from the user. "position" is only known in the
+// immersive view: it's in metres from the head, for 3D sound.
+function locate(detection) {
+    return spatialView
+        ? spatialView.locate(detection)
+        : { offset: horizontalOffset(detection, canvas.width), position: null };
+}
+
 // Says "Found ..." when the target comes into view, then beeps from its
 // direction, faster the closer it is to the centre.
 function guideToTarget(detections) {
     if (detections.length === 0 || voiceBusy) return;
 
     // If there are several, guide the user to the most central one.
-    const offset = detections
-        .map(d => horizontalOffset(d, canvas.width))
-        .reduce((a, b) => Math.abs(b) < Math.abs(a) ? b : a);
+    const target = detections
+        .map(locate)
+        .reduce((a, b) => Math.abs(b.offset) < Math.abs(a.offset) ? b : a);
     const now = performance.now();
 
     if (now - lastSeenAt > LOST_AFTER_MS) {
-        speak(`Found ${CLASS_NAMES[CURRENT_TARGET_CLASS]}, ${describeDirection(offset)}`);
+        speak(`Found ${CLASS_NAMES[CURRENT_TARGET_CLASS]}, ${describeDirection(target.offset)}`);
     }
     lastSeenAt = now;
 
-    if (now - lastBeepAt >= beepInterval(offset)) {
+    if (now - lastBeepAt >= beepInterval(target.offset)) {
         lastBeepAt = now;
-        playBeep(offset);
+        playBeep(target.offset, target.position);
     }
 }
 
@@ -533,7 +548,10 @@ function unlockAudio() {
 }
 
 // direction: -1 = left ear, 0 = both ears, 1 = right ear.
-function playBeep(direction = 0) {
+// position: where the sound comes from, in metres from the head (x right, y up,
+// z behind). With headphones or the Quest's speakers this also gives height
+// and front or back, which panning between the ears can't.
+function playBeep(direction = 0, position = null) {
     try {
         const audio = getAudioContext();
         if (audio.state !== 'running') return;
@@ -553,7 +571,16 @@ function playBeep(direction = 0) {
         gainNode.gain.linearRampToValueAtTime(0, end);
 
         oscillator.connect(gainNode);
-        if (audio.createStereoPanner) {
+        if (position && audio.createPanner) {
+            const panner = audio.createPanner();
+            panner.panningModel = 'HRTF';
+            panner.distanceModel = 'inverse';
+            panner.positionX.value = position.x;
+            panner.positionY.value = position.y;
+            panner.positionZ.value = position.z;
+            gainNode.connect(panner);
+            panner.connect(audio.destination);
+        } else if (audio.createStereoPanner) {
             const panner = audio.createStereoPanner();
             panner.pan.value = direction;
             gainNode.connect(panner);
@@ -574,18 +601,22 @@ function speak(message) {
     speakAsync(message);
 }
 
+// Resolves once the message has been spoken.
+function speakAsync(message) {
+    // The immersive view shows this as a caption.
+    document.dispatchEvent(new CustomEvent('vision-aid:speak', { detail: message }));
+
+    return window.speechSynthesis
+        ? speakWithBrowser(message)
+        : speakWithServer(message);
+}
+
 // Kept in a variable because Chrome can otherwise delete the utterance before
 // it finishes, and then 'onend' never fires.
 let currentUtterance = null;
 
-// Resolves once the message has been spoken.
-function speakAsync(message) {
+function speakWithBrowser(message) {
     return new Promise((resolve) => {
-        if (!window.speechSynthesis) {
-            resolve();
-            return;
-        }
-
         window.speechSynthesis.cancel(); // Stop any overlapping speech
         const utterance = new SpeechSynthesisUtterance(message);
         currentUtterance = utterance;
@@ -601,6 +632,75 @@ function speakAsync(message) {
         utterance.onerror = done;
 
         window.speechSynthesis.speak(utterance);
+    });
+}
+
+// The Quest browser can't speak, so server.py makes the audio instead. Each
+// message is only fetched once, as "Found cup, on your left" comes up often.
+const SPEECH_CACHE_SIZE = 40;
+const speechCache = new Map(); // message -> Promise of an AudioBuffer
+
+// Changing this number stops a message that is still being fetched.
+let speechId = 0;
+let currentSpeech = null;
+
+function fetchSpeech(message) {
+    if (!speechCache.has(message)) {
+        if (speechCache.size >= SPEECH_CACHE_SIZE) {
+            speechCache.delete(speechCache.keys().next().value);
+        }
+        const buffer = fetch('./speak', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: message }),
+            signal: AbortSignal.timeout(10000)
+        })
+            .then(response => {
+                if (!response.ok) throw new Error(`./speak failed with status ${response.status}`);
+                return response.arrayBuffer();
+            })
+            .then(data => getAudioContext().decodeAudioData(data));
+        buffer.catch(() => speechCache.delete(message)); // Try again next time.
+        speechCache.set(message, buffer);
+    }
+    return speechCache.get(message);
+}
+
+async function speakWithServer(message) {
+    const id = ++speechId;
+    if (currentSpeech) {
+        currentSpeech.stop(); // Stop any overlapping speech
+        currentSpeech = null;
+    }
+
+    let buffer;
+    try {
+        buffer = await fetchSpeech(message);
+    } catch (error) {
+        // On GitHub Pages there is no server, so the app can't speak.
+        console.warn('Could not get speech from the server:', error);
+        return;
+    }
+
+    const audio = getAudioContext();
+    if (id !== speechId || audio.state !== 'running') return;
+
+    await new Promise((resolve) => {
+        const source = audio.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audio.destination);
+
+        // A Quest that isn't being worn stops its audio, and then 'onended'
+        // never fires. Without a time limit, Voice Find would never finish.
+        const timer = setTimeout(done, buffer.duration * 1000 + 1500);
+        function done() {
+            clearTimeout(timer);
+            if (currentSpeech === source) currentSpeech = null;
+            resolve();
+        }
+        source.onended = done;
+        currentSpeech = source;
+        source.start();
     });
 }
 

@@ -77,3 +77,22 @@ test('recognises the commands that show everything', () => {
     }
     assert.ok(!commands.has(page.removeFillerWords('stop sign')));
 });
+
+test('recordings are sent as 16-bit mono WAV files', async () => {
+    // The browser has Blob, but the stand-in page doesn't.
+    page.Blob = Blob;
+    const samples = new Float32Array([0, 0.5, -0.5, 1, -1, 2]);
+    const wav = Buffer.from(await page.encodeWav(samples, 48000).arrayBuffer());
+
+    assert.strictEqual(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.strictEqual(wav.toString('ascii', 8, 12), 'WAVE');
+    assert.strictEqual(wav.readUInt16LE(22), 1);       // Mono
+    assert.strictEqual(wav.readUInt32LE(24), 48000);   // Sample rate
+    assert.strictEqual(wav.readUInt16LE(34), 16);      // Bits per sample
+    assert.strictEqual(wav.readUInt32LE(40), samples.length * 2);
+    assert.strictEqual(wav.length, 44 + samples.length * 2);
+
+    const values = Array.from({ length: samples.length }, (_, i) => wav.readInt16LE(44 + i * 2));
+    // Loud samples are clipped instead of wrapping around.
+    assert.deepStrictEqual(values, [0, 16383, -16383, 32767, -32767, 32767]);
+});

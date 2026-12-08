@@ -59,3 +59,40 @@ function syncRightEye() {
     requestAnimationFrame(syncRightEye);
 }
 requestAnimationFrame(syncRightEye);
+
+
+// ---------- Typing instead of talking ----------
+
+// On the Quest, tapping the box opens the headset's own keyboard. The immersive
+// view has a keyboard of its own (see immersive.js).
+const typeBtn = document.getElementById('type-btn');
+const typeForm = document.getElementById('type-form');
+const typeInput = document.getElementById('type-input');
+const classList = document.getElementById('class-list');
+
+if (typeBtn && typeForm && typeInput) {
+    typeBtn.addEventListener('click', () => {
+        typeForm.hidden = !typeForm.hidden;
+        typeBtn.setAttribute('aria-expanded', String(!typeForm.hidden));
+        if (!typeForm.hidden) typeInput.focus();
+    });
+
+    // Suggest the objects the model knows, once it has loaded.
+    typeInput.addEventListener('focus', () => {
+        if (!classList || classList.options.length || CLASS_NAMES.length === 0) return;
+        for (const name of CLASS_NAMES) {
+            const option = document.createElement('option');
+            option.value = name;
+            classList.append(option);
+        }
+    });
+
+    typeForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const text = typeInput.value;
+        typeInput.value = '';
+        typeForm.hidden = true;
+        typeBtn.setAttribute('aria-expanded', 'false');
+        runTypedCommand(text);
+    });
+}

@@ -4,14 +4,16 @@ Run "python server.py", then open http://localhost:8000
 """
 
 from functools import lru_cache
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
+import speech
 from language_control import (
     CLASS_NAMES,
     MODEL_INFO,
@@ -33,6 +35,7 @@ PUBLIC_FILES = {
     "script.js": "text/javascript",
     "voiceControls.js": "text/javascript",
     "screenControls.js": "text/javascript",
+    "immersive.js": "text/javascript",
     "model.json": "application/json",
     MODEL_INFO["file"]: "application/octet-stream",
 }
@@ -45,6 +48,14 @@ microphone_lock = Lock()
 
 class FindRequest(BaseModel):
     text: str = Field(min_length=1, max_length=300)
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+
+
+# 15 seconds of 48 kHz 16-bit mono audio is about 1.4 MB.
+MAX_AUDIO_BYTES = 2_000_000
 
 
 @lru_cache(maxsize=1)
@@ -105,6 +116,34 @@ def listen(request: Request):
         microphone_lock.release()
 
 
+@app.post("/transcribe")
+async def transcribe(request: Request):
+    """Transcribe a command recorded by the page, for browsers like the Quest's
+    that have no speech recognition. The body is a mono 16-bit WAV file."""
+    audio = await request.body()
+    if len(audio) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "The recording is too long.")
+    try:
+        return {"transcript": await run_in_threadpool(speech.transcribe, audio)}
+    except speech.SpeechUnavailableError as exc:
+        print(exc)
+        raise HTTPException(503, str(exc)) from exc
+    except speech.BadAudioError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except speech.NoSpeechError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/speak")
+def speak(body: SpeakRequest):
+    """Return the text as speech, for browsers like the Quest's that can't speak."""
+    try:
+        return Response(speech.synthesize(body.text), media_type="audio/wav")
+    except speech.SpeechUnavailableError as exc:
+        print(exc)
+        raise HTTPException(503, str(exc)) from exc
+
+
 @app.get("/")
 def home():
     return public_file("index.html")
@@ -118,4 +157,6 @@ def public_file(name: str):
 
 
 if __name__ == "__main__":
+    # Load the speech models in the background, so the first command is quick.
+    Thread(target=speech.warm_up, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=8000)
